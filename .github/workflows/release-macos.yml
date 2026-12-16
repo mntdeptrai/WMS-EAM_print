@@ -1,0 +1,39 @@
+name: Release Desktop (macOS Universal)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install macOS desktop dependencies
+        working-directory: macos_desktop
+        run: npm install
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: macos_desktop
+          tagName: v__VERSION__
+          releaseName: 'WMS & EAM macOS v__VERSION__'
+          releaseBody: 'Universal macOS build (Apple Silicon & Intel) for WMS & EAM.'
+          releaseDraft: false
+          prerelease: false
+          args: '--target universal-apple-darwin'

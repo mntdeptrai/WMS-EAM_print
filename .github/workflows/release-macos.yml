@@ -7,18 +7,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-tauri:
+  build-macos:
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: '--target universal-apple-darwin'
-          - platform: windows-latest
-            args: ''
-    runs-on: ${{ matrix.platform }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -28,9 +20,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Install Tauri desktop dependencies
+      - name: Install macOS desktop dependencies
         working-directory: macos_desktop
         run: npm install
 
@@ -41,12 +33,12 @@ jobs:
           projectPath: macos_desktop
           tagName: v__VERSION__
           releaseName: 'WMS & EAM v__VERSION__'
-          releaseBody: 'Desktop releases for macOS (Universal) and Windows (Tauri v2 + Legacy C#).'
+          releaseBody: 'macOS Universal (.dmg) from Tauri v2 + Windows installer (WMS&EAM.exe) from C#.'
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          args: '--target universal-apple-darwin'
 
-  build-windows-legacy:
+  build-windows:
     permissions:
       contents: write
     runs-on: windows-latest
@@ -57,7 +49,7 @@ jobs:
         with:
           targets: i686-pc-windows-msvc
 
-      - name: Build Windows C# Legacy Installer
+      - name: Build Windows C# Installer
         shell: pwsh
         run: |
           Push-Location src_rust_core
@@ -65,9 +57,9 @@ jobs:
           Pop-Location
           Copy-Item "src_rust_core\target\i686-pc-windows-msvc\release\sidelax_core.dll" "publish\sidelax_core.dll" -Force
           powershell -ExecutionPolicy Bypass -File .\build_setup.ps1
-          Copy-Item "publish\WMS&EAM.exe" "publish\WMS-EAM-Windows-Legacy-Setup.exe" -Force
+          Copy-Item "publish\WMS&EAM.exe" "publish\WMS-EAM-Windows-Setup.exe" -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-legacy-csharp
-          path: publish/WMS-EAM-Windows-Legacy-Setup.exe
+          name: windows-csharp-installer
+          path: publish/WMS-EAM-Windows-Setup.exe

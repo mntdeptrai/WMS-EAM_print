@@ -39,11 +39,7 @@ if ((Test-Path (Join-Path $rustCoreDir "Cargo.toml")) -and (-not (Test-Path $rus
     /r:System.dll /r:System.Core.dll /r:System.Data.dll /r:System.Drawing.dll `
     /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Security.dll `
     /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-    /r:System.Xml.dll /r:System.Net.Http.dll /r:System.Xaml.dll `
-    "/r:$wpfDir\PresentationFramework.dll" `
-    "/r:$wpfDir\PresentationCore.dll" `
-    "/r:$wpfDir\WindowsBase.dll" `
-    "/r:$wpfDir\WindowsFormsIntegration.dll" `
+    /r:System.Xml.dll /r:System.Net.Http.dll `
     "$srcDir\*.cs"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

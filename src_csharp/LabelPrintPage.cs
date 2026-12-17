@@ -20,6 +20,7 @@ namespace WmsNative
         private string _sourceMode = "DB";
         private string _loadedFilePath = "";
         private int _activeScreen = 0;
+        private int _dbLoadSeq = 0;
         private bool _updatingUi;
 
         private SoftButton _btnNavPrint;
@@ -156,9 +157,9 @@ namespace WmsNative
                 BackColor = Theme.Ground,
                 Padding = new Padding(0, 6, 0, 0)
             };
-            _btnNavPrint = new SoftButton("1. Dữ liệu & In", ButtonKind.Primary, "printer") { Width = 154, Height = 38 };
-            _btnNavDesign = new SoftButton("2. Thiết kế mẫu tem", ButtonKind.Secondary, "tag") { Width = 178, Height = 38, Margin = new Padding(8, 0, 0, 0) };
-            _btnNavPrinter = new SoftButton("3. Máy in & RFID", ButtonKind.Secondary, "sliders") { Width = 166, Height = 38, Margin = new Padding(8, 0, 0, 0) };
+            _btnNavPrint = new SoftButton("1. Dữ liệu & In", ButtonKind.Primary, "printer") { Width = 160, Height = 38 };
+            _btnNavDesign = new SoftButton("2. Thiết kế mẫu tem", ButtonKind.Secondary, "tag") { Width = 192, Height = 38, Margin = new Padding(8, 0, 0, 0) };
+            _btnNavPrinter = new SoftButton("3. Máy in & RFID", ButtonKind.Secondary, "sliders") { Width = 176, Height = 38, Margin = new Padding(8, 0, 0, 0) };
 
             _btnNavPrint.Click += delegate { SwitchScreen(0); };
             _btnNavDesign.Click += delegate { SwitchScreen(1); };
@@ -273,16 +274,16 @@ namespace WmsNative
                 RowCount = 4
             };
             leftLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            leftLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
+            leftLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
             leftLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             leftLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38f));
             leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
             var modeRow = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
-            var modeFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Theme.Surface };
-            _btnModeDb = new SoftButton("In theo DB", ButtonKind.Primary, null) { Width = 108, Height = 34 };
-            _btnModeFile = new SoftButton("In theo File", ButtonKind.Secondary, null) { Width = 112, Height = 34, Margin = new Padding(6, 0, 0, 0) };
-            _btnModeNew = new SoftButton("In tem mới (EPC tự sinh)", ButtonKind.Secondary, "plus") { Width = 198, Height = 34, Margin = new Padding(6, 0, 0, 0) };
+            var modeFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Theme.Surface, Padding = new Padding(0, 5, 0, 5) };
+            _btnModeDb = new SoftButton("In theo DB", ButtonKind.Primary, null) { Width = 112, Height = 34, Margin = new Padding(0, 0, 6, 0) };
+            _btnModeFile = new SoftButton("In theo File", ButtonKind.Secondary, null) { Width = 114, Height = 34, Margin = new Padding(0, 0, 6, 0) };
+            _btnModeNew = new SoftButton("In tem mới", ButtonKind.Secondary, "plus") { Width = 136, Height = 34, Margin = new Padding(0) };
             _btnModeDb.Click += delegate { SetSourceMode("DB"); };
             _btnModeFile.Click += delegate { SetSourceMode("FILE"); };
             _btnModeNew.Click += delegate { SetSourceMode("NEW"); };
@@ -307,7 +308,7 @@ namespace WmsNative
             _dbBar = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Theme.Surface };
             var lblDb = new Label { Text = "Nguồn DB:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 7), AutoSize = true };
             _cbDbSource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(74, 3), Width = 250 };
-            _cbDbSource.Items.AddRange(new object[] { "Danh mục sản phẩm (items)", "Tài sản / RFID EPC (assets)", "Phiếu nhập kho (inbound_receipts)" });
+            _cbDbSource.Items.AddRange(new object[] { "Danh mục sản phẩm", "Tài sản / RFID EPC", "Phiếu nhập kho" });
             _cbDbSource.SelectedIndex = 0;
             _cbDbSource.SelectedIndexChanged += delegate { OnDbSourceChanged(); };
 
@@ -320,41 +321,40 @@ namespace WmsNative
 
             _dbBar.Controls.AddRange(new Control[] { lblDb, _cbDbSource, btnReloadDb, _cbInboundReceipt });
 
-            _fileBar = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = Theme.Surface, Visible = false };
-            var btnPickFile = new SoftButton("Chọn file CSV / Excel (.xlsx)", ButtonKind.Secondary, "excel") { Location = new Point(0, 2), Width = 230, Height = 32 };
+            _fileBar = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Theme.Surface, Visible = false };
+            var btnPickFile = new SoftButton("Chọn file CSV / Excel", ButtonKind.Secondary, "excel") { Location = new Point(0, 4), Width = 196, Height = 32 };
             btnPickFile.Click += delegate { BrowseDataFile(); };
-            _lblFileName = new Label { Text = "Chưa chọn tệp dữ liệu", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(242, 10), AutoSize = true };
+            _lblFileName = new Label { Text = "Chưa chọn tệp dữ liệu", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(208, 12), AutoSize = true };
             _fileBar.Controls.Add(btnPickFile);
             _fileBar.Controls.Add(_lblFileName);
 
-            _newTagBar = new Panel { Dock = DockStyle.Top, Height = 104, BackColor = Theme.Surface, Visible = false };
-            var lblPickProd = new Label { Text = "Chọn SP:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 6), AutoSize = true };
-            _cbNewPresetItem = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(62, 2), Width = 240 };
+            _newTagBar = new Panel { Dock = DockStyle.Top, Height = 118, BackColor = Theme.Surface, Visible = false };
+            var lblPickProd = new Label { Text = "Chọn SP:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 8), AutoSize = true };
+            _cbNewPresetItem = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(64, 4), Width = 236 };
             _cbNewPresetItem.SelectedIndexChanged += delegate { OnNewTagPresetItemChanged(); };
 
-            var lblPrefix = new Label { Text = "Tiền tố EPC:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(312, 6), AutoSize = true };
-            _txtNewEpcPrefix = new TextBox { Font = Theme.Body, Location = new Point(388, 2), Width = 90, Text = "E280", MaxLength = 12 };
+            var lblPrefix = new Label { Text = "Tiền tố EPC:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(312, 8), AutoSize = true };
+            _txtNewEpcPrefix = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(392, 4), Width = 88, Text = "E280", MaxLength = 12 };
 
-            var lblQtyNew = new Label { Text = "SL tem:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(488, 6), AutoSize = true };
-            _numNewCount = new NumericUpDown { Minimum = 1, Maximum = 500, Value = 5, Width = 64, Location = new Point(538, 2), Font = Theme.Body };
+            var lblQtyNew = new Label { Text = "SL tem:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(492, 8), AutoSize = true };
+            _numNewCount = new NumericUpDown { Minimum = 1, Maximum = 500, Value = 5, Width = 68, Location = new Point(544, 4), Font = Theme.Body };
 
-            var lblNSku = new Label { Text = "SKU:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 38), AutoSize = true };
-            _txtNewSku = new TextBox { Font = Theme.Body, Location = new Point(62, 34), Width = 138 };
+            var lblNSku = new Label { Text = "SKU:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 46), AutoSize = true };
+            _txtNewSku = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(64, 42), Width = 136 };
 
-            var lblNName = new Label { Text = "Tên SP:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(210, 38), AutoSize = true };
-            _txtNewName = new TextBox { Font = Theme.Body, Location = new Point(260, 34), Width = 218 };
+            var lblNName = new Label { Text = "Tên SP:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(212, 46), AutoSize = true };
+            _txtNewName = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(264, 42), Width = 216 };
 
-            var lblNPrice = new Label { Text = "Giá:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(488, 38), AutoSize = true };
-            _txtNewPrice = new TextBox { Font = Theme.Body, Location = new Point(518, 34), Width = 84, Text = "0" };
+            var lblNPrice = new Label { Text = "Giá:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(492, 46), AutoSize = true };
+            _txtNewPrice = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(526, 42), Width = 86, Text = "0" };
 
-            var lblNUnit = new Label { Text = "ĐVT:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 72), AutoSize = true };
-            _txtNewUnit = new TextBox { Font = Theme.Body, Location = new Point(62, 68), Width = 90, Text = "Cái" };
+            var lblNUnit = new Label { Text = "ĐVT:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 84), AutoSize = true };
+            _txtNewUnit = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(64, 80), Width = 88, Text = "Cái" };
 
-            var btnGenNew = new SoftButton("Sinh danh sách tem (EPC tự động)", ButtonKind.Primary, "plus") { Location = new Point(164, 65), Width = 258, Height = 32 };
+            var btnGenNew = new SoftButton("Sinh danh sách tem", ButtonKind.Primary, "plus") { Location = new Point(164, 77), Width = 190, Height = 32 };
             btnGenNew.Click += delegate { GenerateNewTagRows(); };
 
-            var btnClearNew = MakeToolBtn("Xóa DS", 68);
-            btnClearNew.Location = new Point(430, 67);
+            var btnClearNew = new SoftButton("Xóa DS", ButtonKind.Secondary, null) { Location = new Point(364, 77), Width = 84, Height = 32 };
             btnClearNew.Click += delegate { ClearNewTagRows(); };
 
             _newTagBar.Controls.AddRange(new Control[]
@@ -601,7 +601,7 @@ namespace WmsNative
 
             var lblTxt = new Label { Text = "Nội dung / Biến {{cột}}:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y), AutoSize = true };
             y += 20;
-            _txtElText = new TextBox { Font = Theme.Body, Location = new Point(0, y), Width = 280, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _txtElText = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(0, y), Width = 280, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             _txtElText.TextChanged += delegate { ApplyInspectorToElement(); };
             y += 30;
 
@@ -655,7 +655,7 @@ namespace WmsNative
             _chkElWrap = new CheckBox { Text = "Tự xuống dòng khi chữ dài", Font = Theme.Body, Location = new Point(0, y), AutoSize = true };
             y += 30;
 
-            _chkElHri = new CheckBox { Text = "Hiện chữ dưới mã vạch (HRI)", Font = Theme.Body, Location = new Point(0, y), AutoSize = true };
+            _chkElHri = new CheckBox { Text = "Hiện chữ dưới mã vạch", Font = Theme.Body, Location = new Point(0, y), AutoSize = true };
             y += 32;
 
             _btnBrowseImg = MakeToolBtn("Chọn tệp ảnh / Logo...", 170);
@@ -721,7 +721,7 @@ namespace WmsNative
             var lblMode = new Label { Text = "Chế độ máy in:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y), AutoSize = true };
             y += 20;
             _cbPrintMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(0, y), Width = 380, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            _cbPrintMode.Items.AddRange(new object[] { "Windows Driver (GDI)", "ZPL RAW (USB / Spooler)", "ZPL Mạng (TCP/IP)" });
+            _cbPrintMode.Items.AddRange(new object[] { "Windows Driver", "ZPL USB", "ZPL Mạng" });
             _cbPrintMode.SelectedIndexChanged += delegate { OnPrintModeChanged(); };
             y += 36;
 
@@ -736,28 +736,28 @@ namespace WmsNative
             _rowWinPrinter.Controls.AddRange(new Control[] { lblWinP, _cbWinPrinter, btnRefPrn });
 
             _rowTcpPrinter = new Panel { Location = new Point(0, y), Width = 380, Height = 56, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Visible = false };
-            var lblTcp = new Label { Text = "Địa chỉ IP máy in (cổng tự dò tự động):", UseMnemonic = false, Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 0), AutoSize = true };
-            _txtTcpHost = new TextBox { Font = Theme.Body, Location = new Point(0, 20), Width = 380, Text = "192.168.1.100", Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            var lblTcp = new Label { Text = "Địa chỉ IP máy in:", UseMnemonic = false, Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, 0), AutoSize = true };
+            _txtTcpHost = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(0, 20), Width = 380, Text = "192.168.1.100", Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             _txtTcpHost.TextChanged += delegate { SavePrinterSettings(); };
             _rowTcpPrinter.Controls.AddRange(new Control[] { lblTcp, _txtTcpHost });
             y += 62;
 
-            var lblDpi = new Label { Text = "Độ phân giải (DPI):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y + 4), AutoSize = true };
+            var lblDpi = new Label { Text = "Độ phân giải:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y + 4), AutoSize = true };
             _cbDpi = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(124, y), Width = 86 };
             _cbDpi.Items.AddRange(new object[] { "203", "300", "600" });
             _cbDpi.SelectedIndex = 0;
             _cbDpi.SelectedIndexChanged += delegate { SavePrinterSettings(); };
 
-            var lblOffY = new Label { Text = "Lệch dọc (mm):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(228, y + 4), AutoSize = true };
+            var lblOffY = new Label { Text = "Lệch dọc:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(228, y + 4), AutoSize = true };
             _numOffsetY = new NumericUpDown { Minimum = -20, Maximum = 20, DecimalPlaces = 1, Increment = 0.5M, Value = 0, Width = 76, Location = new Point(326, y), Font = Theme.Body };
             _numOffsetY.ValueChanged += delegate { SavePrinterSettings(); };
             y += 38;
 
-            var lblDark = new Label { Text = "Độ đậm mực (1-30):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y + 4), AutoSize = true };
+            var lblDark = new Label { Text = "Độ đậm mực:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y + 4), AutoSize = true };
             _numDarkness = new NumericUpDown { Minimum = 1, Maximum = 30, DecimalPlaces = 0, Increment = 1, Value = 15, Width = 86, Location = new Point(124, y), Font = Theme.Body };
             _numDarkness.ValueChanged += delegate { SavePrinterSettings(); };
 
-            var lblSpeed = new Label { Text = "Tốc độ in (ips):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(228, y + 4), AutoSize = true };
+            var lblSpeed = new Label { Text = "Tốc độ in:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(228, y + 4), AutoSize = true };
             _numPrintSpeed = new NumericUpDown { Minimum = 1, Maximum = 14, DecimalPlaces = 0, Increment = 1, Value = 4, Width = 76, Location = new Point(326, y), Font = Theme.Body };
             _numPrintSpeed.ValueChanged += delegate { SavePrinterSettings(); };
             y += 46;
@@ -797,16 +797,16 @@ namespace WmsNative
             var rfidInner = new BufferedPanel { Dock = DockStyle.Top, Height = 420, BackColor = Theme.Surface };
             int ry = 0;
 
-            var lblRfidTitle = new Label { Text = "Ghi chip RFID (ZPL ^RFW)", Font = Theme.Heading, ForeColor = Theme.Ink, Location = new Point(0, ry), AutoSize = true };
+            var lblRfidTitle = new Label { Text = "Ghi chip RFID", Font = Theme.Heading, ForeColor = Theme.Ink, Location = new Point(0, ry), AutoSize = true };
             ry += 38;
 
             _chkRfidEnabled = new CheckBox { Text = "Bật ghi chip RFID tự động khi in ZPL", Font = Theme.BodyStrong, ForeColor = Theme.Ink, Location = new Point(0, ry), AutoSize = true };
             _chkRfidEnabled.CheckedChanged += delegate { ApplyRfidUiToTemplate(); };
             ry += 34;
 
-            var lblRfidData = new Label { Text = "Trường dữ liệu RFID (ví dụ {{rfid_epc}}):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, ry), AutoSize = true };
+            var lblRfidData = new Label { Text = "Trường dữ liệu RFID:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, ry), AutoSize = true };
             ry += 20;
-            _txtRfidPayload = new TextBox { Font = Theme.Body, Location = new Point(0, ry), Width = 380, Text = "{{rfid_epc}}", Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _txtRfidPayload = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(0, ry), Width = 380, Text = "{{rfid_epc}}", Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             _txtRfidPayload.TextChanged += delegate { ApplyRfidUiToTemplate(); };
             ry += 36;
 
@@ -823,7 +823,7 @@ namespace WmsNative
 
             var lblOff = new Label { Text = "Word Offset:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, ry + 4), AutoSize = true };
             _numRfidOffset = new NumericUpDown { Minimum = 0, Maximum = 64, Value = 0, Width = 80, Location = new Point(98, ry), Font = Theme.Body };
-            var lblRet = new Label { Text = "Thử lại (1-10):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(200, ry + 4), AutoSize = true };
+            var lblRet = new Label { Text = "Thử lại:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(200, ry + 4), AutoSize = true };
             _numRfidRetry = new NumericUpDown { Minimum = 1, Maximum = 10, Value = 3, Width = 80, Location = new Point(296, ry), Font = Theme.Body };
             ry += 36;
 
@@ -833,12 +833,12 @@ namespace WmsNative
             _cbRfidError.SelectedIndex = 0;
             ry += 36;
 
-            var lblPwd = new Label { Text = "Access Password (8 ký tự HEX, để trống nếu không khóa):", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, ry), AutoSize = true };
+            var lblPwd = new Label { Text = "Access Password:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, ry), AutoSize = true };
             ry += 20;
-            _txtRfidPwd = new TextBox { Font = Theme.Body, Location = new Point(0, ry), Width = 380, MaxLength = 8, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _txtRfidPwd = new TextBox { Font = Theme.Body, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Location = new Point(0, ry), Width = 380, MaxLength = 8, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             ry += 34;
 
-            _chkRfidLock = new CheckBox { Text = "Khóa bộ nhớ chip sau khi ghi thành công (^RL)", Font = Theme.Body, Location = new Point(0, ry), AutoSize = true };
+            _chkRfidLock = new CheckBox { Text = "Khóa chip sau khi ghi", Font = Theme.Body, Location = new Point(0, ry), AutoSize = true };
 
             _cbRfidBank.SelectedIndexChanged += delegate { ApplyRfidUiToTemplate(); };
             _cbRfidEncoding.SelectedIndexChanged += delegate { ApplyRfidUiToTemplate(); };
@@ -1136,48 +1136,75 @@ namespace WmsNative
 
         private void LoadDbSourceData()
         {
-            try
+            int idx = _cbDbSource.SelectedIndex;
+            int seq = System.Threading.Interlocked.Increment(ref _dbLoadSeq);
+            if (idx == 2)
             {
-                int idx = _cbDbSource.SelectedIndex;
-                if (idx == 0)
-                {
-                    _cbInboundReceipt.Visible = false;
-                    _dbBar.Height = 34;
-                    _tableData = LabelDataLoader.LoadFromItems();
-                }
-                else if (idx == 1)
-                {
-                    _cbInboundReceipt.Visible = false;
-                    _dbBar.Height = 34;
-                    _tableData = LabelDataLoader.LoadFromAssets();
-                }
-                else
-                {
-                    _cbInboundReceipt.Visible = true;
-                    _dbBar.Height = 68;
-                    _updatingUi = true;
-                    try
-                    {
-                        _receiptOptions = LabelDataLoader.LoadInboundReceiptOptions();
-                        _cbInboundReceipt.Items.Clear();
-                        for (int i = 0; i < _receiptOptions.Count; i++) _cbInboundReceipt.Items.Add(_receiptOptions[i]);
-                        if (_cbInboundReceipt.Items.Count > 0) _cbInboundReceipt.SelectedIndex = 0;
-                    }
-                    finally
-                    {
-                        _updatingUi = false;
-                    }
-                    var opt = _cbInboundReceipt.SelectedItem as InboundReceiptOption;
-                    _tableData = LabelDataLoader.BuildRowsFromInboundReceipt(opt);
-                }
+                _cbInboundReceipt.Visible = true;
+                _dbBar.Height = 68;
+            }
+            else
+            {
+                _cbInboundReceipt.Visible = false;
+                _dbBar.Height = 34;
+            }
 
-                PopulateFieldDropdown();
-                ApplySearchFilter();
-            }
-            catch (Exception ex)
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                Notify("Lỗi tải dữ liệu DB: " + ex.Message, true);
-            }
+                try
+                {
+                    PrintTableData data;
+                    List<InboundReceiptOption> receipts = null;
+                    if (idx == 0)
+                    {
+                        data = LabelDataLoader.LoadFromItems();
+                    }
+                    else if (idx == 1)
+                    {
+                        data = LabelDataLoader.LoadFromAssets();
+                    }
+                    else
+                    {
+                        receipts = LabelDataLoader.LoadInboundReceiptOptions();
+                        var opt = receipts.Count > 0 ? receipts[0] : null;
+                        data = LabelDataLoader.BuildRowsFromInboundReceipt(opt);
+                    }
+
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed || seq != _dbLoadSeq) return;
+                        if (idx == 2 && receipts != null)
+                        {
+                            _updatingUi = true;
+                            try
+                            {
+                                _receiptOptions = receipts;
+                                _cbInboundReceipt.Items.Clear();
+                                for (int i = 0; i < _receiptOptions.Count; i++) _cbInboundReceipt.Items.Add(_receiptOptions[i]);
+                                if (_cbInboundReceipt.Items.Count > 0) _cbInboundReceipt.SelectedIndex = 0;
+                            }
+                            finally
+                            {
+                                _updatingUi = false;
+                            }
+                        }
+                        _tableData = data;
+                        PopulateFieldDropdown();
+                        ApplySearchFilter();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    string err = ex.Message;
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed || seq != _dbLoadSeq) return;
+                        Notify("Lỗi tải dữ liệu DB: " + err, true);
+                    });
+                }
+            });
         }
 
         private void BrowseDataFile()
@@ -1705,10 +1732,10 @@ namespace WmsNative
         {
             var cfg = BuildCurrentSettings();
             string target = cfg.Mode == "TcpZpl"
-                ? ("Mạng TCP: " + cfg.TcpHost + " (tự dò cổng)")
-                : ((cfg.Mode == "WindowsRawZpl" ? "ZPL USB: " : "Windows: ") + (string.IsNullOrEmpty(cfg.PrinterName) ? "(chưa chọn)" : cfg.PrinterName));
+                ? ("Mạng TCP: " + cfg.TcpHost)
+                : ((cfg.Mode == "WindowsRawZpl" ? "ZPL USB: " : "Windows: ") + (string.IsNullOrEmpty(cfg.PrinterName) ? "chưa chọn" : cfg.PrinterName));
             string rfidText = (_currentTemplate != null && _currentTemplate.Rfid != null && _currentTemplate.Rfid.Enabled)
-                ? ("RFID: Bật (" + _currentTemplate.Rfid.MemoryBank + ")")
+                ? ("RFID: Bật - " + _currentTemplate.Rfid.MemoryBank)
                 : "RFID: Tắt";
             _lblPrinterSummary.Text = target + "\r\n" + cfg.Dpi + " DPI  |  Mực: " + cfg.Darkness + "  |  Tốc độ: " + cfg.PrintSpeed + " ips  |  " + rfidText;
         }
@@ -1970,7 +1997,7 @@ namespace WmsNative
                 string zpl = ZplCommandBuilder.BuildBatchZpl(_currentTemplate, items, cfg.Dpi, cfg.VerticalOffsetMm, cfg.Darkness, cfg.PrintSpeed);
                 using (var f = new Form())
                 {
-                    f.Text = "Xem mã ZPL (1 tem mẫu)";
+                    f.Text = "Xem mã ZPL";
                     f.Size = new Size(760, 520);
                     f.StartPosition = FormStartPosition.CenterParent;
                     var tb = new TextBox

@@ -20,6 +20,18 @@ namespace WmsNative
 {
     public partial class MainForm : Form
     {
+        private int _tabSwitchSeq;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x02000000;
+                return cp;
+            }
+        }
+
         private void InitializeComponent()
         {
             Size = new Size(1180, 720);
@@ -432,78 +444,85 @@ namespace WmsNative
                 }
             }
 
-            if (tab == "pos")
+            int seq = ++_tabSwitchSeq;
+            MethodInvoker loadTab = delegate
             {
-                if (_posCart.Count == 0) _posScannedEpcs.Clear();
-                LoadCatalogData();
-                LoadPosCustomers();
-            }
-            else if (tab == "return")
-            {
-                if (_returnCart.Count == 0) _returnScannedEpcs.Clear();
-                LoadCatalogData();
-            }
-            else if (tab == "catalog")
-            {
-                LoadCatalogData();
-            }
-            else if (tab == "inbound")
-            {
-                LoadInboundData();
-            }
-            else if (tab == "inbound_history")
-            {
-                LoadInboundHistoryData();
-            }
-            else if (tab == "outbound")
-            {
-                LoadOutboundData();
-            }
-            else if (tab == "outbound_history")
-            {
-                LoadOutboundHistoryData();
-            }
-            else if (tab == "stocktake")
-            {
-                LoadStocktakeData();
-            }
-            else if (tab == "print")
-            {
-                if (_printPage != null) _printPage.RefreshActiveData();
-            }
-            else if (tab == "customers")
-            {
-                LoadCustomersData();
-            }
-            else if (tab == "coupons")
-            {
-                LoadCouponsData();
-            }
-            else if (tab == "accounts")
-            {
-                LoadAccountsData();
-            }
-            else if (tab == "reports")
-            {
-                if (scrollReports != null) scrollReports.AutoScrollPosition = new Point(0, 0);
-                LoadReportsData();
-            }
-            else if (tab == "sales_reports")
-            {
-                if (scrollSalesReports != null) scrollSalesReports.AutoScrollPosition = new Point(0, 0);
-                LoadSalesReportsData();
-            }
-            else if (tab == "config")
-            {
-                RefreshConfigScreenList();
-                LoadConfigInputsFromSaved();
-                RefreshConfigHardwareListsAsync();
-                RefreshConfigHardwareStatus();
-                RefreshConfigLicenseSummary();
-                if (_configScrollBody != null) _configScrollBody.AutoScrollPosition = new Point(0, 0);
-                SyncConfigPanelLayout();
-                if (_configRfidTimer != null && Visible) _configRfidTimer.Start();
-            }
+                if (IsDisposed || seq != _tabSwitchSeq) return;
+                if (tab == "pos")
+                {
+                    if (_posCart.Count == 0) _posScannedEpcs.Clear();
+                    LoadCatalogData();
+                    LoadPosCustomers();
+                }
+                else if (tab == "return")
+                {
+                    if (_returnCart.Count == 0) _returnScannedEpcs.Clear();
+                    LoadCatalogData();
+                }
+                else if (tab == "catalog")
+                {
+                    LoadCatalogData();
+                }
+                else if (tab == "inbound")
+                {
+                    LoadInboundData();
+                }
+                else if (tab == "inbound_history")
+                {
+                    LoadInboundHistoryData();
+                }
+                else if (tab == "outbound")
+                {
+                    LoadOutboundData();
+                }
+                else if (tab == "outbound_history")
+                {
+                    LoadOutboundHistoryData();
+                }
+                else if (tab == "stocktake")
+                {
+                    LoadStocktakeData();
+                }
+                else if (tab == "print")
+                {
+                    if (_printPage != null) _printPage.RefreshActiveData();
+                }
+                else if (tab == "customers")
+                {
+                    LoadCustomersData();
+                }
+                else if (tab == "coupons")
+                {
+                    LoadCouponsData();
+                }
+                else if (tab == "accounts")
+                {
+                    LoadAccountsData();
+                }
+                else if (tab == "reports")
+                {
+                    if (scrollReports != null) scrollReports.AutoScrollPosition = new Point(0, 0);
+                    LoadReportsData();
+                }
+                else if (tab == "sales_reports")
+                {
+                    if (scrollSalesReports != null) scrollSalesReports.AutoScrollPosition = new Point(0, 0);
+                    LoadSalesReportsData();
+                }
+                else if (tab == "config")
+                {
+                    RefreshConfigScreenList();
+                    LoadConfigInputsFromSaved();
+                    RefreshConfigHardwareListsAsync();
+                    RefreshConfigHardwareStatus();
+                    RefreshConfigLicenseSummary();
+                    if (_configScrollBody != null) _configScrollBody.AutoScrollPosition = new Point(0, 0);
+                    SyncConfigPanelLayout();
+                    if (_configRfidTimer != null && Visible) _configRfidTimer.Start();
+                }
+            };
+            if (IsHandleCreated) BeginInvoke(loadTab);
+            else loadTab();
         }
 
         private void InitPrintView()

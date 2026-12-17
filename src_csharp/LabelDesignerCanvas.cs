@@ -1,26 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Forms.Integration;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
+using System.Windows.Forms;
 
 namespace WmsNative
 {
-    public class LabelDesignerCanvas : System.Windows.Forms.Panel
+    public class LabelDesignerCanvas : Control
     {
-        private readonly ElementHost _host;
-        private readonly Grid _viewport;
-        private readonly Canvas _scene;
-        private readonly Canvas _paperCanvas;
-        private readonly Border _paperBorder;
-        private readonly TextBlock _statusText;
-
         private LabelTemplate _template;
         private Dictionary<string, string> _previewRecord;
         private int _previewIndex;
@@ -35,103 +24,31 @@ namespace WmsNative
         private double _origW;
         private double _origH;
         private double _pxPerMm = 6.0;
-        private double _paperLeft;
-        private double _paperTop;
+        private float _paperLeft;
+        private float _paperTop;
+        private float _paperW;
+        private float _paperH;
 
-        private UIElement _selectedVisual;
-        private Rectangle _selBox;
-        private Rectangle _handleSE;
-        private Rectangle _handleS;
-        private Rectangle _handleE;
-        private Rectangle _handleW;
-
-        private static readonly Dictionary<string, BitmapImage> ImageCache = new Dictionary<string, BitmapImage>(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, bool[,]> QrMatrixCache = new Dictionary<string, bool[,]>(StringComparer.Ordinal);
-        private static readonly SolidColorBrush GridBrush = CreateFrozenBrush(236, 240, 245);
-        private static readonly SolidColorBrush GuideBrush = CreateFrozenBrush(65, 100, 116, 139);
-        private static readonly SolidColorBrush AccentBrush = CreateFrozenBrush(Theme.Accent.R, Theme.Accent.G, Theme.Accent.B);
-        private static readonly DoubleCollection SelDash = CreateFrozenDash(4, 2);
-        private static readonly DoubleCollection GuideDash = CreateFrozenDash(2, 2);
-
-        private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
-        {
-            var br = new SolidColorBrush(Color.FromRgb(r, g, b));
-            br.Freeze();
-            return br;
-        }
-
-        private static SolidColorBrush CreateFrozenBrush(byte a, byte r, byte g, byte b)
-        {
-            var br = new SolidColorBrush(Color.FromArgb(a, r, g, b));
-            br.Freeze();
-            return br;
-        }
-
-        private static DoubleCollection CreateFrozenDash(double a, double b)
-        {
-            var dc = new DoubleCollection { a, b };
-            dc.Freeze();
-            return dc;
-        }
+        private static readonly Dictionary<string, Bitmap> ImageCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, Bitmap> QrCache = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, bool[]> Code128Cache = new Dictionary<string, bool[]>(StringComparer.Ordinal);
+        private static string _cachedRustVersion;
 
         public event EventHandler SelectedElementChanged;
         public event EventHandler TemplateChanged;
 
         public LabelDesignerCanvas()
         {
-            BackColor = System.Drawing.Color.FromArgb(241, 245, 249);
-
-            _viewport = new Grid
-            {
-                Background = new SolidColorBrush(Color.FromRgb(241, 245, 249)),
-                Focusable = true,
-                ClipToBounds = true
-            };
-
-            _scene = new Canvas
-            {
-                Background = Brushes.Transparent,
-                IsHitTestVisible = true
-            };
-
-            _paperCanvas = new Canvas
-            {
-                Background = Brushes.White,
-                ClipToBounds = true
-            };
-
-            _paperBorder = new Border
-            {
-                Background = Brushes.White,
-                BorderBrush = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-                BorderThickness = new Thickness(1),
-                Child = _paperCanvas
-            };
-
-            _statusText = new TextBlock
-            {
-                FontFamily = new FontFamily("Segoe UI"),
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139)),
-                IsHitTestVisible = false
-            };
-
-            _scene.Children.Add(_paperBorder);
-            _scene.Children.Add(_statusText);
-            _viewport.Children.Add(_scene);
-
-            _viewport.SizeChanged += delegate { RebuildVisuals(); };
-            _viewport.MouseLeftButtonDown += OnWpfMouseDown;
-            _viewport.MouseMove += OnWpfMouseMove;
-            _viewport.MouseLeftButtonUp += OnWpfMouseUp;
-            _viewport.KeyDown += OnWpfKeyDown;
-
-            _host = new ElementHost
-            {
-                Dock = System.Windows.Forms.DockStyle.Fill,
-                Child = _viewport
-            };
-            Controls.Add(_host);
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.Selectable,
+                true);
+            DoubleBuffered = true;
+            BackColor = Color.FromArgb(241, 245, 249);
+            TabStop = true;
         }
 
         public LabelTemplate Template
@@ -141,7 +58,7 @@ namespace WmsNative
             {
                 _template = value;
                 _selected = null;
-                RebuildVisuals();
+                Invalidate();
                 RaiseSelectedChanged();
             }
         }
@@ -154,7 +71,7 @@ namespace WmsNative
                 if (_selected != value)
                 {
                     _selected = value;
-                    RebuildVisuals();
+                    Invalidate();
                     RaiseSelectedChanged();
                 }
             }
@@ -164,19 +81,19 @@ namespace WmsNative
         {
             _previewRecord = record;
             _previewIndex = index;
-            RebuildVisuals();
+            Invalidate();
         }
 
         public void RefreshCanvas()
         {
-            RebuildVisuals();
+            Invalidate();
         }
 
         private void ComputeLayout()
         {
             if (_template == null) return;
-            double vw = Math.Max(120.0, _viewport.ActualWidth);
-            double vh = Math.Max(100.0, _viewport.ActualHeight);
+            double vw = Math.Max(120.0, ClientSize.Width);
+            double vh = Math.Max(100.0, ClientSize.Height);
             double availW = Math.Max(60.0, vw - 48.0);
             double availH = Math.Max(60.0, vh - 56.0);
 
@@ -186,90 +103,75 @@ namespace WmsNative
             if (_pxPerMm > 14.0) _pxPerMm = 14.0;
             if (_pxPerMm < 1.5) _pxPerMm = 1.5;
 
-            double pw = _template.WidthMm * _pxPerMm;
-            double ph = _template.HeightMm * _pxPerMm;
-            _paperLeft = (vw - pw) / 2.0;
-            _paperTop = 18.0 + (availH - ph) / 2.0;
-
-            _paperBorder.Width = pw + 2.0;
-            _paperBorder.Height = ph + 2.0;
-            _paperCanvas.Width = pw;
-            _paperCanvas.Height = ph;
-            Canvas.SetLeft(_paperBorder, _paperLeft);
-            Canvas.SetTop(_paperBorder, _paperTop);
-
-            Canvas.SetLeft(_statusText, _paperLeft);
-            Canvas.SetTop(_statusText, _paperTop + ph + 10.0);
+            _paperW = (float)(_template.WidthMm * _pxPerMm);
+            _paperH = (float)(_template.HeightMm * _pxPerMm);
+            _paperLeft = (float)((vw - _paperW) / 2.0);
+            _paperTop = (float)(18.0 + (availH - _paperH) / 2.0);
         }
 
-        private void RebuildVisuals()
+        protected override void OnPaint(PaintEventArgs e)
         {
-            _selectedVisual = null;
-            _selBox = null;
-            _handleSE = null;
-            _handleS = null;
-            _handleE = null;
-            _handleW = null;
-            _paperCanvas.Children.Clear();
-            if (_template == null)
-            {
-                _statusText.Text = "";
-                return;
-            }
-            if (_viewport.ActualWidth < 10.0 || _viewport.ActualHeight < 10.0)
-            {
-                return;
-            }
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            if (_template == null || ClientSize.Width < 20 || ClientSize.Height < 20) return;
 
             ComputeLayout();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
-            var gridGeo = new StreamGeometry();
-            using (var ctx = gridGeo.Open())
+            var paperRect = new RectangleF(_paperLeft, _paperTop, _paperW, _paperH);
+            g.FillRectangle(Brushes.White, paperRect);
+
+            using (var gridPen = new Pen(Color.FromArgb(236, 240, 245), 1f))
             {
                 for (double mm = 5.0; mm < _template.WidthMm; mm += 5.0)
                 {
-                    double x = mm * _pxPerMm;
-                    ctx.BeginFigure(new Point(x, 0), false, false);
-                    ctx.LineTo(new Point(x, _paperCanvas.Height), true, false);
+                    float gx = _paperLeft + (float)(mm * _pxPerMm);
+                    g.DrawLine(gridPen, gx, _paperTop, gx, _paperTop + _paperH);
                 }
                 for (double mm = 5.0; mm < _template.HeightMm; mm += 5.0)
                 {
-                    double y = mm * _pxPerMm;
-                    ctx.BeginFigure(new Point(0, y), false, false);
-                    ctx.LineTo(new Point(_paperCanvas.Width, y), true, false);
+                    float gy = _paperTop + (float)(mm * _pxPerMm);
+                    g.DrawLine(gridPen, _paperLeft, gy, _paperLeft + _paperW, gy);
                 }
             }
-            gridGeo.Freeze();
-            _paperCanvas.Children.Add(new System.Windows.Shapes.Path
-            {
-                Data = gridGeo,
-                Stroke = GridBrush,
-                StrokeThickness = 1,
-                IsHitTestVisible = false
-            });
 
+            var clipState = g.Save();
+            g.SetClip(paperRect);
             if (_template.Elements != null)
             {
                 for (int i = 0; i < _template.Elements.Count; i++)
                 {
-                    AddElementVisual(_template.Elements[i]);
+                    DrawElement(g, _template.Elements[i]);
                 }
             }
+            g.Restore(clipState);
 
-            string info = string.Format("WPF Vector  |  {0:0.#} × {1:0.#} mm  |  Core: {2}", _template.WidthMm, _template.HeightMm, SafeRustVersion());
+            using (var borderPen = new Pen(Color.FromArgb(148, 163, 184), 1f))
+            {
+                g.DrawRectangle(borderPen, _paperLeft, _paperTop, _paperW, _paperH);
+            }
+
+            string info = string.Format("GDI+ 60FPS  |  {0:0.#} × {1:0.#} mm  |  Core: {2}", _template.WidthMm, _template.HeightMm, SafeRustVersion());
             if (_template.Rfid != null && _template.Rfid.Enabled)
             {
                 info += "  |  RFID: " + _template.Rfid.MemoryBank + " (" + _template.Rfid.PayloadEncoding + ")";
             }
-            _statusText.Text = info;
+            using (var statusFont = new Font("Segoe UI", 8.5f, FontStyle.Regular))
+            using (var statusBrush = new SolidBrush(Color.FromArgb(100, 116, 139)))
+            {
+                g.DrawString(info, statusFont, statusBrush, _paperLeft, _paperTop + _paperH + 8f);
+            }
         }
 
-        private void AddElementVisual(LabelElement el)
+        private void DrawElement(Graphics g, LabelElement el)
         {
-            double x = el.X * _pxPerMm;
-            double y = el.Y * _pxPerMm;
-            double w = Math.Max(4.0, el.Width * _pxPerMm);
-            double h = Math.Max(4.0, el.Height * _pxPerMm);
+            float x = _paperLeft + (float)(el.X * _pxPerMm);
+            float y = _paperTop + (float)(el.Y * _pxPerMm);
+            float w = Math.Max(4f, (float)(el.Width * _pxPerMm));
+            float h = Math.Max(4f, (float)(el.Height * _pxPerMm));
+            var rect = new RectangleF(x, y, w, h);
 
             string resolved = TemplateResolver.Resolve(el.Text, _previewRecord, _previewIndex);
             if (string.IsNullOrEmpty(resolved) && !string.IsNullOrEmpty(el.Text))
@@ -278,367 +180,277 @@ namespace WmsNative
             }
 
             string kind = (el.Kind ?? "Text").Trim();
-            UIElement content = null;
-
             if (string.Equals(kind, "Text", StringComparison.OrdinalIgnoreCase))
             {
-                double fontPx = (el.FontSize > 2f ? el.FontSize : 8.5f) * (_pxPerMm * 25.4 / 72.0);
-                var tb = new TextBlock
-                {
-                    Text = resolved,
-                    Width = w,
-                    Height = h,
-                    FontFamily = new FontFamily(string.IsNullOrEmpty(el.FontFamily) ? "Arial" : el.FontFamily),
-                    FontSize = Math.Max(5.0, fontPx),
-                    FontWeight = el.Bold ? FontWeights.Bold : FontWeights.Normal,
-                    FontStyle = el.Italic ? FontStyles.Italic : FontStyles.Normal,
-                    TextDecorations = el.Underline ? TextDecorations.Underline : null,
-                    TextWrapping = el.WrapText ? TextWrapping.Wrap : TextWrapping.NoWrap,
-                    Foreground = Brushes.Black,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                if (string.Equals(el.Align, "Center", StringComparison.OrdinalIgnoreCase)) tb.TextAlignment = TextAlignment.Center;
-                else if (string.Equals(el.Align, "Right", StringComparison.OrdinalIgnoreCase)) tb.TextAlignment = TextAlignment.Right;
-                else tb.TextAlignment = TextAlignment.Left;
-
-                var box = new Grid { Width = w, Height = h };
-                box.Children.Add(tb);
-                content = box;
+                DrawText(g, el, resolved, rect);
             }
             else if (string.Equals(kind, "Barcode", StringComparison.OrdinalIgnoreCase))
             {
-                content = BuildVectorBarcode(el, resolved, w, h);
+                DrawBarcode(g, el, resolved, rect);
             }
             else if (string.Equals(kind, "QrCode", StringComparison.OrdinalIgnoreCase))
             {
-                content = BuildVectorQr(resolved, w, h);
+                DrawQr(g, resolved, rect);
             }
             else if (string.Equals(kind, "Image", StringComparison.OrdinalIgnoreCase))
             {
-                content = BuildWpfImage(el, w, h);
+                DrawImage(g, el, rect);
             }
             else if (string.Equals(kind, "Rect", StringComparison.OrdinalIgnoreCase))
             {
-                double stroke = Math.Max(1.0, (el.BorderWidth > 0 ? el.BorderWidth : 0.4) * _pxPerMm);
-                content = new Rectangle
+                float penW = Math.Max(1f, (float)((el.BorderWidth > 0 ? el.BorderWidth : 0.4) * _pxPerMm));
+                using (var pen = new Pen(Color.Black, penW))
                 {
-                    Width = w,
-                    Height = h,
-                    Stroke = Brushes.Black,
-                    StrokeThickness = stroke,
-                    Fill = Brushes.Transparent
-                };
+                    g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
+                }
             }
             else if (string.Equals(kind, "Line", StringComparison.OrdinalIgnoreCase))
             {
-                double stroke = Math.Max(1.0, (el.BorderWidth > 0 ? el.BorderWidth : 0.4) * _pxPerMm);
-                var g = new Canvas { Width = w, Height = h };
-                g.Children.Add(new Line
+                float penW = Math.Max(1f, (float)((el.BorderWidth > 0 ? el.BorderWidth : 0.4) * _pxPerMm));
+                using (var pen = new Pen(Color.Black, penW))
                 {
-                    X1 = 0, Y1 = h / 2.0, X2 = w, Y2 = h / 2.0,
-                    Stroke = Brushes.Black, StrokeThickness = stroke
-                });
-                content = g;
-            }
-
-            if (content != null)
-            {
-                content.IsHitTestVisible = false;
-                Canvas.SetLeft(content, x);
-                Canvas.SetTop(content, y);
-                _paperCanvas.Children.Add(content);
+                    float midY = rect.Y + rect.Height / 2f;
+                    g.DrawLine(pen, rect.X, midY, rect.Right, midY);
+                }
             }
 
             if (el == _selected)
             {
-                _selectedVisual = content;
-                _selBox = new Rectangle
+                using (var selPen = new Pen(Theme.Accent, 1.5f) { DashPattern = new float[] { 4f, 2f } })
                 {
-                    Width = w,
-                    Height = h,
-                    Stroke = AccentBrush,
-                    StrokeThickness = 1.6,
-                    StrokeDashArray = SelDash,
-                    Fill = Brushes.Transparent,
-                    IsHitTestVisible = false
-                };
-                Canvas.SetLeft(_selBox, x);
-                Canvas.SetTop(_selBox, y);
-                _paperCanvas.Children.Add(_selBox);
+                    g.DrawRectangle(selPen, x, y, w, h);
+                }
+                float visR = Math.Min(x + w, _paperLeft + _paperW - 4.5f);
+                float visB = Math.Min(y + h, _paperTop + _paperH - 4.5f);
+                float midX = x + Math.Max(4f, (visR - x) / 2f);
+                float midY = y + Math.Max(4f, (visB - y) / 2f);
+                float visL = Math.Max(_paperLeft + 4.5f, x);
 
-                double visR = Math.Min(x + w, _paperCanvas.Width - 4.5);
-                double visB = Math.Min(y + h, _paperCanvas.Height - 4.5);
-                double midX = x + Math.Max(4.0, (visR - x) / 2.0);
-                double midY = y + Math.Max(4.0, (visB - y) / 2.0);
-
-                _handleSE = AddResizeHandle(AccentBrush, visR, visB);
-                _handleS = AddResizeHandle(AccentBrush, midX, visB);
-                _handleE = AddResizeHandle(AccentBrush, visR, midY);
-                _handleW = AddResizeHandle(AccentBrush, Math.Max(4.5, x), midY);
+                DrawHandle(g, visR, visB);
+                DrawHandle(g, midX, visB);
+                DrawHandle(g, visR, midY);
+                DrawHandle(g, visL, midY);
             }
             else
             {
-                var guide = new Rectangle
+                using (var guidePen = new Pen(Color.FromArgb(65, 100, 116, 139), 0.8f) { DashPattern = new float[] { 2f, 2f } })
                 {
-                    Width = w,
-                    Height = h,
-                    Stroke = GuideBrush,
-                    StrokeThickness = 0.8,
-                    StrokeDashArray = GuideDash,
-                    Fill = Brushes.Transparent,
-                    IsHitTestVisible = false
-                };
-                Canvas.SetLeft(guide, x);
-                Canvas.SetTop(guide, y);
-                _paperCanvas.Children.Add(guide);
+                    g.DrawRectangle(guidePen, x, y, w, h);
+                }
             }
         }
 
-        private UIElement BuildVectorBarcode(LabelElement el, string text, double w, double h)
+        private static void DrawHandle(Graphics g, float cx, float cy)
         {
-            var container = new Canvas { Width = w, Height = h };
-            bool[] modules = Code128Encoder.Encode(text);
-            if (modules.Length == 0) return container;
+            var r = new RectangleF(cx - 4.5f, cy - 4.5f, 9f, 9f);
+            using (var br = new SolidBrush(Theme.Accent))
+            {
+                g.FillRectangle(br, r);
+            }
+            g.DrawRectangle(Pens.White, r.X, r.Y, r.Width, r.Height);
+        }
 
-            double hriH = 0;
-            double fontPx = 0;
+        private static Font CreateSafeFont(string family, float sizePx, FontStyle style)
+        {
+            string fam = string.IsNullOrEmpty(family) ? "Arial" : family;
+            float sz = Math.Max(5f, sizePx);
+            try { return new Font(fam, sz, style, GraphicsUnit.Pixel); }
+            catch
+            {
+                try { return new Font(fam, sz, FontStyle.Regular, GraphicsUnit.Pixel); }
+                catch { return new Font("Arial", sz, style, GraphicsUnit.Pixel); }
+            }
+        }
+
+        private void DrawText(Graphics g, LabelElement el, string text, RectangleF rect)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            float fontPx = (float)((el.FontSize > 2f ? el.FontSize : 8.5f) * (_pxPerMm * 25.4 / 72.0));
+            FontStyle style = FontStyle.Regular;
+            if (el.Bold) style |= FontStyle.Bold;
+            if (el.Italic) style |= FontStyle.Italic;
+            if (el.Underline) style |= FontStyle.Underline;
+
+            using (var font = CreateSafeFont(el.FontFamily, fontPx, style))
+            using (var sf = new StringFormat())
+            {
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                if (!el.WrapText) sf.FormatFlags |= StringFormatFlags.NoWrap;
+                if (string.Equals(el.Align, "Center", StringComparison.OrdinalIgnoreCase)) sf.Alignment = StringAlignment.Center;
+                else if (string.Equals(el.Align, "Right", StringComparison.OrdinalIgnoreCase)) sf.Alignment = StringAlignment.Far;
+                else sf.Alignment = StringAlignment.Near;
+                g.DrawString(text, font, Brushes.Black, rect, sf);
+            }
+        }
+
+        private void DrawBarcode(Graphics g, LabelElement el, string text, RectangleF rect)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            bool[] modules;
+            if (!Code128Cache.TryGetValue(text, out modules))
+            {
+                modules = Code128Encoder.Encode(text);
+                if (Code128Cache.Count > 128) Code128Cache.Clear();
+                Code128Cache[text] = modules;
+            }
+            if (modules == null || modules.Length == 0) return;
+
+            float hriH = 0f;
+            float fontPx = 0f;
             if (el.ShowHri)
             {
-                fontPx = (el.FontSize > 2f ? el.FontSize : 7f) * (_pxPerMm * 25.4 / 72.0);
-                hriH = Math.Min(h * 0.35, fontPx * 1.35);
+                fontPx = (float)((el.FontSize > 2f ? el.FontSize : 7f) * (_pxPerMm * 25.4 / 72.0));
+                hriH = Math.Min(rect.Height * 0.35f, fontPx * 1.35f);
             }
-            double barH = Math.Max(4.0, h - hriH);
-            double modW = w / modules.Length;
+            float barH = Math.Max(4f, rect.Height - hriH);
+            float modW = rect.Width / modules.Length;
 
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
+            int i = 0;
+            while (i < modules.Length)
             {
-                int i = 0;
-                while (i < modules.Length)
+                if (!modules[i]) { i++; continue; }
+                int start = i;
+                while (i < modules.Length && modules[i]) i++;
+                float bx = rect.X + start * modW;
+                float bw = Math.Max(0.8f, (i - start) * modW);
+                g.FillRectangle(Brushes.Black, bx, rect.Y, bw, barH);
+            }
+
+            if (el.ShowHri && hriH > 2f)
+            {
+                FontStyle style = FontStyle.Regular;
+                if (el.Bold) style |= FontStyle.Bold;
+                if (el.Italic) style |= FontStyle.Italic;
+                using (var font = CreateSafeFont(el.FontFamily, fontPx, style))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
                 {
-                    if (!modules[i]) { i++; continue; }
-                    int start = i;
-                    while (i < modules.Length && modules[i]) i++;
-                    double x0 = start * modW;
-                    double x1 = x0 + Math.Max(0.8, (i - start) * modW);
-                    ctx.BeginFigure(new Point(x0, 0), true, true);
-                    ctx.LineTo(new Point(x1, 0), false, false);
-                    ctx.LineTo(new Point(x1, barH), false, false);
-                    ctx.LineTo(new Point(x0, barH), false, false);
+                    g.DrawString(text, font, Brushes.Black, new RectangleF(rect.X, rect.Y + barH, rect.Width, hriH), sf);
                 }
             }
-            geo.Freeze();
-            container.Children.Add(new System.Windows.Shapes.Path { Data = geo, Fill = Brushes.Black, SnapsToDevicePixels = true });
-
-            if (el.ShowHri && hriH > 2.0)
-            {
-                var hri = new TextBlock
-                {
-                    Text = text,
-                    Width = w,
-                    Height = hriH,
-                    FontFamily = new FontFamily(string.IsNullOrEmpty(el.FontFamily) ? "Arial" : el.FontFamily),
-                    FontSize = Math.Max(5.0, fontPx),
-                    FontWeight = el.Bold ? FontWeights.Bold : FontWeights.Normal,
-                    FontStyle = el.Italic ? FontStyles.Italic : FontStyles.Normal,
-                    TextAlignment = TextAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    Foreground = Brushes.Black
-                };
-                Canvas.SetLeft(hri, 0);
-                Canvas.SetTop(hri, barH);
-                container.Children.Add(hri);
-            }
-            return container;
         }
 
-        private UIElement BuildVectorQr(string text, double w, double h)
+        private static void DrawQr(Graphics g, string text, RectangleF rect)
         {
-            var container = new Canvas { Width = w, Height = h };
-            if (string.IsNullOrEmpty(text)) return container;
+            if (string.IsNullOrEmpty(text)) return;
             try
             {
-                bool[,] matrix;
-                if (!QrMatrixCache.TryGetValue(text, out matrix))
+                Bitmap qr;
+                if (!QrCache.TryGetValue(text, out qr))
                 {
-                    matrix = QrCodeRenderer.EncodeMatrix(text);
-                    if (matrix != null)
+                    qr = QrCodeRenderer.RenderQrBitmap(text, 160);
+                    if (qr != null)
                     {
-                        if (QrMatrixCache.Count > 64) QrMatrixCache.Clear();
-                        QrMatrixCache[text] = matrix;
-                    }
-                }
-                if (matrix == null) return container;
-                int size = matrix.GetLength(0);
-                double side = Math.Min(w, h);
-                double ox = (w - side) / 2.0;
-                double oy = (h - side) / 2.0;
-                double cell = side / size;
-
-                var geo = new StreamGeometry();
-                using (var ctx = geo.Open())
-                {
-                    for (int r = 0; r < size; r++)
-                    {
-                        for (int c = 0; c < size; c++)
+                        if (QrCache.Count > 64)
                         {
-                            if (!matrix[r, c]) continue;
-                            double x0 = ox + c * cell;
-                            double y0 = oy + r * cell;
-                            double x1 = x0 + cell + 0.15;
-                            double y1 = y0 + cell + 0.15;
-                            ctx.BeginFigure(new Point(x0, y0), true, true);
-                            ctx.LineTo(new Point(x1, y0), false, false);
-                            ctx.LineTo(new Point(x1, y1), false, false);
-                            ctx.LineTo(new Point(x0, y1), false, false);
+                            foreach (var kv in QrCache) kv.Value.Dispose();
+                            QrCache.Clear();
                         }
+                        QrCache[text] = qr;
                     }
                 }
-                geo.Freeze();
-                container.Children.Add(new System.Windows.Shapes.Path { Data = geo, Fill = Brushes.Black });
+                if (qr != null)
+                {
+                    float side = Math.Min(rect.Width, rect.Height);
+                    float ox = rect.X + (rect.Width - side) / 2f;
+                    float oy = rect.Y + (rect.Height - side) / 2f;
+                    var prev = g.InterpolationMode;
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.DrawImage(qr, ox, oy, side, side);
+                    g.InterpolationMode = prev;
+                }
             }
             catch
             {
             }
-            return container;
         }
 
-        private UIElement BuildWpfImage(LabelElement el, double w, double h)
+        private static void DrawImage(Graphics g, LabelElement el, RectangleF rect)
         {
             string path = el.ImagePath;
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
-                string fallback = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logo.png");
+                string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logo.png");
                 if (File.Exists(fallback)) path = fallback;
             }
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
-                return new Rectangle
+                using (var p = new Pen(Color.Gray, 1f) { DashPattern = new float[] { 3f, 2f } })
                 {
-                    Width = w,
-                    Height = h,
-                    Stroke = Brushes.Gray,
-                    StrokeDashArray = new DoubleCollection { 3, 2 },
-                    StrokeThickness = 1
-                };
+                    g.DrawRectangle(p, rect.X, rect.Y, rect.Width, rect.Height);
+                }
+                return;
             }
             try
             {
-                BitmapImage bi;
-                if (!ImageCache.TryGetValue(path, out bi))
+                Bitmap bmp;
+                if (!ImageCache.TryGetValue(path, out bmp))
                 {
-                    bi = new BitmapImage();
-                    bi.BeginInit();
-                    bi.CacheOption = BitmapCacheOption.OnLoad;
-                    bi.UriSource = new Uri(path, UriKind.Absolute);
-                    bi.EndInit();
-                    bi.Freeze();
-                    if (ImageCache.Count > 32) ImageCache.Clear();
-                    ImageCache[path] = bi;
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (var raw = Image.FromStream(fs))
+                    {
+                        bmp = new Bitmap(raw);
+                    }
+                    if (ImageCache.Count > 32)
+                    {
+                        foreach (var kv in ImageCache) kv.Value.Dispose();
+                        ImageCache.Clear();
+                    }
+                    ImageCache[path] = bmp;
                 }
-                return new Image
-                {
-                    Source = bi,
-                    Width = w,
-                    Height = h,
-                    Stretch = Stretch.Uniform
-                };
+                float ratio = Math.Min(rect.Width / bmp.Width, rect.Height / bmp.Height);
+                float dw = bmp.Width * ratio;
+                float dh = bmp.Height * ratio;
+                g.DrawImage(bmp, rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh);
             }
             catch
             {
-                return new Rectangle { Width = w, Height = h, Stroke = Brushes.Gray, StrokeThickness = 1 };
+                g.DrawRectangle(Pens.Gray, rect.X, rect.Y, rect.Width, rect.Height);
             }
-        }
-
-        private Rectangle AddResizeHandle(Brush accent, double cx, double cy)
-        {
-            var handle = new Rectangle
-            {
-                Width = 9,
-                Height = 9,
-                Fill = accent,
-                Stroke = Brushes.White,
-                StrokeThickness = 1,
-                IsHitTestVisible = false
-            };
-            Canvas.SetLeft(handle, cx - 4.5);
-            Canvas.SetTop(handle, cy - 4.5);
-            _paperCanvas.Children.Add(handle);
-            return handle;
-        }
-
-        private void UpdateSelectedVisualPosition()
-        {
-            if (_selected == null) return;
-            double x = _selected.X * _pxPerMm;
-            double y = _selected.Y * _pxPerMm;
-            double w = Math.Max(4.0, _selected.Width * _pxPerMm);
-            double h = Math.Max(4.0, _selected.Height * _pxPerMm);
-
-            if (_selectedVisual != null)
-            {
-                Canvas.SetLeft(_selectedVisual, x);
-                Canvas.SetTop(_selectedVisual, y);
-            }
-            if (_selBox != null)
-            {
-                Canvas.SetLeft(_selBox, x);
-                Canvas.SetTop(_selBox, y);
-            }
-            double visR = Math.Min(x + w, _paperCanvas.Width - 4.5);
-            double visB = Math.Min(y + h, _paperCanvas.Height - 4.5);
-            double midX = x + Math.Max(4.0, (visR - x) / 2.0);
-            double midY = y + Math.Max(4.0, (visB - y) / 2.0);
-            double visL = Math.Max(4.5, x);
-
-            if (_handleSE != null) { Canvas.SetLeft(_handleSE, visR - 4.5); Canvas.SetTop(_handleSE, visB - 4.5); }
-            if (_handleS != null) { Canvas.SetLeft(_handleS, midX - 4.5); Canvas.SetTop(_handleS, visB - 4.5); }
-            if (_handleE != null) { Canvas.SetLeft(_handleE, visR - 4.5); Canvas.SetTop(_handleE, midY - 4.5); }
-            if (_handleW != null) { Canvas.SetLeft(_handleW, visL - 4.5); Canvas.SetTop(_handleW, midY - 4.5); }
         }
 
         private int HitTestResizeHandle(Point pt, LabelElement el)
         {
             if (el == null) return 0;
-            double x = el.X * _pxPerMm;
-            double y = el.Y * _pxPerMm;
-            double w = Math.Max(4.0, el.Width * _pxPerMm);
-            double h = Math.Max(4.0, el.Height * _pxPerMm);
-            double visR = Math.Min(x + w, _paperCanvas.Width - 4.5);
-            double visB = Math.Min(y + h, _paperCanvas.Height - 4.5);
-            double midX = x + Math.Max(4.0, (visR - x) / 2.0);
-            double midY = y + Math.Max(4.0, (visB - y) / 2.0);
-            double visL = Math.Max(4.5, x);
+            float x = _paperLeft + (float)(el.X * _pxPerMm);
+            float y = _paperTop + (float)(el.Y * _pxPerMm);
+            float w = Math.Max(4f, (float)(el.Width * _pxPerMm));
+            float h = Math.Max(4f, (float)(el.Height * _pxPerMm));
+            float visR = Math.Min(x + w, _paperLeft + _paperW - 4.5f);
+            float visB = Math.Min(y + h, _paperTop + _paperH - 4.5f);
+            float midX = x + Math.Max(4f, (visR - x) / 2f);
+            float midY = y + Math.Max(4f, (visB - y) / 2f);
+            float visL = Math.Max(_paperLeft + 4.5f, x);
 
-            if (Math.Abs(pt.X - visR) <= 9.0 && Math.Abs(pt.Y - visB) <= 9.0) return 1;
-            if (Math.Abs(pt.X - midX) <= 10.0 && Math.Abs(pt.Y - visB) <= 9.0) return 2;
-            if (Math.Abs(pt.X - visR) <= 9.0 && Math.Abs(pt.Y - midY) <= 10.0) return 3;
-            if (Math.Abs(pt.X - visL) <= 9.0 && Math.Abs(pt.Y - midY) <= 10.0) return 4;
+            if (Math.Abs(pt.X - visR) <= 9f && Math.Abs(pt.Y - visB) <= 9f) return 1;
+            if (Math.Abs(pt.X - midX) <= 10f && Math.Abs(pt.Y - visB) <= 9f) return 2;
+            if (Math.Abs(pt.X - visR) <= 9f && Math.Abs(pt.Y - midY) <= 10f) return 3;
+            if (Math.Abs(pt.X - visL) <= 9f && Math.Abs(pt.Y - midY) <= 10f) return 4;
             return 0;
         }
 
-        private void OnWpfMouseDown(object sender, MouseButtonEventArgs e)
+        protected override void OnMouseDown(MouseEventArgs e)
         {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
             Focus();
-            _host.Focus();
-            _viewport.Focus();
             if (_template == null) return;
-            Point pt = e.GetPosition(_paperCanvas);
+            ComputeLayout();
 
             if (_selected != null)
             {
-                int handleMode = HitTestResizeHandle(pt, _selected);
+                int handleMode = HitTestResizeHandle(e.Location, _selected);
                 if (handleMode > 0)
                 {
                     _resizeMode = handleMode;
                     _dragging = false;
-                    _dragStart = pt;
+                    _dragDirty = false;
+                    _dragStart = e.Location;
                     _origX = _selected.X;
                     _origY = _selected.Y;
                     _origW = Math.Min(_selected.Width, Math.Max(3.0, _template.WidthMm - _selected.X));
                     _origH = Math.Min(_selected.Height, Math.Max(2.0, _template.HeightMm - _selected.Y));
-                    _viewport.CaptureMouse();
+                    Capture = true;
                     return;
                 }
             }
@@ -649,8 +461,12 @@ namespace WmsNative
                 for (int i = _template.Elements.Count - 1; i >= 0; i--)
                 {
                     var el = _template.Elements[i];
-                    var rect = new Rect(el.X * _pxPerMm - 3, el.Y * _pxPerMm - 3, el.Width * _pxPerMm + 6, el.Height * _pxPerMm + 6);
-                    if (rect.Contains(pt))
+                    var r = new RectangleF(
+                        _paperLeft + (float)(el.X * _pxPerMm) - 3f,
+                        _paperTop + (float)(el.Y * _pxPerMm) - 3f,
+                        Math.Max(4f, (float)(el.Width * _pxPerMm)) + 6f,
+                        Math.Max(4f, (float)(el.Height * _pxPerMm)) + 6f);
+                    if (r.Contains(e.Location))
                     {
                         hit = el;
                         break;
@@ -665,23 +481,24 @@ namespace WmsNative
             {
                 _dragging = true;
                 _resizeMode = 0;
-                _dragStart = pt;
+                _dragDirty = false;
+                _dragStart = e.Location;
                 _origX = _selected.X;
                 _origY = _selected.Y;
-                _viewport.CaptureMouse();
+                Capture = true;
             }
-            RebuildVisuals();
+            Invalidate();
         }
 
-        private void OnWpfMouseMove(object sender, MouseEventArgs e)
+        protected override void OnMouseMove(MouseEventArgs e)
         {
+            base.OnMouseMove(e);
             if (_template == null) return;
-            Point pt = e.GetPosition(_paperCanvas);
 
             if (_resizeMode > 0 && _selected != null)
             {
-                double dxMm = (pt.X - _dragStart.X) / _pxPerMm;
-                double dyMm = (pt.Y - _dragStart.Y) / _pxPerMm;
+                double dxMm = (e.X - _dragStart.X) / _pxPerMm;
+                double dyMm = (e.Y - _dragStart.Y) / _pxPerMm;
                 double newX = _selected.X;
                 double newW = _selected.Width;
                 double newH = _selected.Height;
@@ -707,43 +524,44 @@ namespace WmsNative
                 _selected.Width = newW;
                 _selected.Height = newH;
                 _dragDirty = true;
-                RebuildVisuals();
+                Invalidate();
                 return;
             }
 
             if (_dragging && _selected != null)
             {
-                double dxMm = (pt.X - _dragStart.X) / _pxPerMm;
-                double dyMm = (pt.Y - _dragStart.Y) / _pxPerMm;
+                double dxMm = (e.X - _dragStart.X) / _pxPerMm;
+                double dyMm = (e.Y - _dragStart.Y) / _pxPerMm;
                 double nx = Math.Max(0.0, Math.Min(Math.Max(0.0, _template.WidthMm - _selected.Width), RoundHalf(_origX + dxMm)));
                 double ny = Math.Max(0.0, Math.Min(Math.Max(0.0, _template.HeightMm - _selected.Height), RoundHalf(_origY + dyMm)));
                 if (nx == _selected.X && ny == _selected.Y) return;
                 _selected.X = nx;
                 _selected.Y = ny;
                 _dragDirty = true;
-                UpdateSelectedVisualPosition();
+                Invalidate();
                 return;
             }
 
             if (_selected != null)
             {
-                int handleMode = HitTestResizeHandle(pt, _selected);
-                if (handleMode == 1) { _viewport.Cursor = Cursors.SizeNWSE; return; }
-                if (handleMode == 2) { _viewport.Cursor = Cursors.SizeNS; return; }
-                if (handleMode == 3 || handleMode == 4) { _viewport.Cursor = Cursors.SizeWE; return; }
+                int handleMode = HitTestResizeHandle(e.Location, _selected);
+                if (handleMode == 1) { Cursor = Cursors.SizeNWSE; return; }
+                if (handleMode == 2) { Cursor = Cursors.SizeNS; return; }
+                if (handleMode == 3 || handleMode == 4) { Cursor = Cursors.SizeWE; return; }
             }
-            _viewport.Cursor = Cursors.Arrow;
+            Cursor = Cursors.Default;
         }
 
-        private void OnWpfMouseUp(object sender, MouseButtonEventArgs e)
+        protected override void OnMouseUp(MouseEventArgs e)
         {
+            base.OnMouseUp(e);
             if (_dragging || _resizeMode > 0)
             {
                 bool wasDirty = _dragDirty;
                 _dragging = false;
                 _resizeMode = 0;
                 _dragDirty = false;
-                _viewport.ReleaseMouseCapture();
+                Capture = false;
                 if (wasDirty && TemplateChanged != null)
                 {
                     TemplateChanged(this, EventArgs.Empty);
@@ -767,7 +585,7 @@ namespace WmsNative
             if (nx == _selected.X && ny == _selected.Y) return;
             _selected.X = nx;
             _selected.Y = ny;
-            UpdateSelectedVisualPosition();
+            Invalidate();
             if (TemplateChanged != null) TemplateChanged(this, EventArgs.Empty);
         }
 
@@ -777,37 +595,25 @@ namespace WmsNative
             _template.Elements.Remove(_selected);
             _selected = null;
             RaiseSelectedChanged();
-            NotifyModified();
+            Invalidate();
+            if (TemplateChanged != null) TemplateChanged(this, EventArgs.Empty);
         }
 
-        protected override bool ProcessCmdKey(ref System.Windows.Forms.Message msg, System.Windows.Forms.Keys keyData)
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (_template != null && _selected != null)
             {
-                System.Windows.Forms.Keys keyCode = keyData & System.Windows.Forms.Keys.KeyCode;
-                bool shift = (keyData & System.Windows.Forms.Keys.Shift) != 0;
+                Keys keyCode = keyData & Keys.KeyCode;
+                bool shift = (keyData & Keys.Shift) != 0;
                 double step = shift ? 2.0 : 0.5;
-                if (keyCode == System.Windows.Forms.Keys.Left) { MoveSelected(-step, 0); return true; }
-                if (keyCode == System.Windows.Forms.Keys.Right) { MoveSelected(step, 0); return true; }
-                if (keyCode == System.Windows.Forms.Keys.Up) { MoveSelected(0, -step); return true; }
-                if (keyCode == System.Windows.Forms.Keys.Down) { MoveSelected(0, step); return true; }
-                if (keyCode == System.Windows.Forms.Keys.Delete) { DeleteSelected(); return true; }
+                if (keyCode == Keys.Left) { MoveSelected(-step, 0); return true; }
+                if (keyCode == Keys.Right) { MoveSelected(step, 0); return true; }
+                if (keyCode == Keys.Up) { MoveSelected(0, -step); return true; }
+                if (keyCode == Keys.Down) { MoveSelected(0, step); return true; }
+                if (keyCode == Keys.Delete) { DeleteSelected(); return true; }
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
-
-        private void OnWpfKeyDown(object sender, KeyEventArgs e)
-        {
-            if (_template == null || _selected == null) return;
-            double step = (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) != 0 ? 2.0 : 0.5;
-            if (e.Key == Key.Left) { MoveSelected(-step, 0); e.Handled = true; }
-            else if (e.Key == Key.Right) { MoveSelected(step, 0); e.Handled = true; }
-            else if (e.Key == Key.Up) { MoveSelected(0, -step); e.Handled = true; }
-            else if (e.Key == Key.Down) { MoveSelected(0, step); e.Handled = true; }
-            else if (e.Key == Key.Delete) { DeleteSelected(); e.Handled = true; }
-        }
-
-        private static string _cachedRustVersion;
 
         private static string SafeRustVersion()
         {
@@ -825,12 +631,6 @@ namespace WmsNative
         private void RaiseSelectedChanged()
         {
             if (SelectedElementChanged != null) SelectedElementChanged(this, EventArgs.Empty);
-        }
-
-        private void NotifyModified()
-        {
-            RebuildVisuals();
-            if (TemplateChanged != null) TemplateChanged(this, EventArgs.Empty);
         }
     }
 }

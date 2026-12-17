@@ -39,6 +39,7 @@ jobs:
           args: '--target universal-apple-darwin'
 
   build-windows:
+    needs: build-macos
     permissions:
       contents: write
     runs-on: windows-latest
@@ -63,3 +64,10 @@ jobs:
         with:
           name: windows-csharp-installer
           path: publish/WMS-EAM-Windows-Setup.exe
+
+      - name: Attach Windows Installer to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: gh release upload "${{ github.ref_name }}" "publish/WMS-EAM-Windows-Setup.exe" --clobber

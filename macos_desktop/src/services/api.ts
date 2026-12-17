@@ -40,6 +40,11 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   channelClientId: '',
   channelSecret: '',
   channelBranch: '',
+  rfidReaderPort: 'AUTO',
+  rfidScannerPort: 'AUTO',
+  rfidPowerDbm: 30,
+  rfidRssiFilter: 0,
+  rfidBeep: true,
 };
 
 export function loadAppConfig(): AppConfig {

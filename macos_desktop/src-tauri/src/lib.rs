@@ -1,4 +1,7 @@
+mod rfid_serial;
+
 use base64::Engine;
+use rfid_serial::{RfidSerialState, RfidStatus, SerialPortInfo};
 use serde::{Deserialize, Serialize};
 use sidelax_core::labels::{
     format_counter, CounterSequenceMethod, CounterSequenceSettings, CounterUnderflowBehavior,
@@ -623,8 +626,37 @@ fn resolve_template_text(template: String, record: HashMap<String, String>, inde
     out
 }
 
+#[tauri::command]
+fn rfid_list_ports() -> Vec<SerialPortInfo> {
+    rfid_serial::enumerate_serial_ports()
+}
+
+#[tauri::command]
+fn rfid_get_status(state: tauri::State<'_, RfidSerialState>) -> RfidStatus {
+    state.get_status()
+}
+
+#[tauri::command]
+fn rfid_apply_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, RfidSerialState>,
+    reader_port: String,
+    scanner_port: String,
+    power_dbm: u8,
+    rssi_filter: i32,
+    beep: bool,
+) -> RfidStatus {
+    state.apply_config(app, reader_port, scanner_port, power_dbm, rssi_filter, beep)
+}
+
+#[tauri::command]
+fn rfid_stop(app: tauri::AppHandle, state: tauri::State<'_, RfidSerialState>) -> RfidStatus {
+    state.stop_all(&app)
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .manage(RfidSerialState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
@@ -639,7 +671,11 @@ pub fn run() {
             send_zpl_cups,
             read_store_file,
             write_store_file,
-            resolve_template_text
+            resolve_template_text,
+            rfid_list_ports,
+            rfid_get_status,
+            rfid_apply_config,
+            rfid_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

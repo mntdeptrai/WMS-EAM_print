@@ -9,9 +9,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { api, formatDateTime, formatNumber } from '../services/api';
+import { subscribeRfidTag } from '../services/rfid';
 import type {
   GoodsDelivery,
   InboundReceipt,
@@ -129,6 +130,26 @@ export function InboundPage({ onNotify }: PageProps) {
     () => draftLines.find((l) => l.key === selectedLineKey) || null,
     [draftLines, selectedLineKey]
   );
+
+  const inboundRfidRef = useRef<(epc: string) => void>(() => {});
+  inboundRfidRef.current = (raw: string) => {
+    if (subTab !== 'create' || !activeDraftLine) return;
+    const epc = raw.trim().toUpperCase();
+    if (!epc) return;
+    setDraftLines((prev) =>
+      prev.map((l) => {
+        if (l.key !== activeDraftLine.key) return l;
+        if (l.epcs.some((e) => e.epc === epc)) return l;
+        return { ...l, epcs: [...l.epcs, { epc, quantity: 1 }] };
+      })
+    );
+  };
+
+  useEffect(() => {
+    return subscribeRfidTag((ev) => {
+      inboundRfidRef.current(ev.epc);
+    });
+  }, []);
 
   function handleAddDraftLine() {
     const item = items.find((i) => i.id === itemId);
@@ -976,6 +997,35 @@ export function OutboundPage({ onNotify }: PageProps) {
     () => rows.find((r) => r.id === selectedId) || rows[0] || null,
     [rows, selectedId]
   );
+
+  const outboundRfidRef = useRef<(epc: string) => void>(() => {});
+  outboundRfidRef.current = (raw: string) => {
+    if (subTab !== 'dispatch' || !selectedGdn || (selectedGdn.status || '').toUpperCase() === 'COMPLETED') return;
+    const epc = raw.trim().toUpperCase();
+    if (!epc) return;
+    setScannedEntries((prev) => {
+      if (prev.some((e) => e.epc === epc)) return prev;
+      const asset = assets.find((a) => (a.epc || a.rfid_epc || '').toUpperCase() === epc);
+      const matchedItem = asset
+        ? items.find((i) => i.id === asset.item_id || (i.sku || '').toUpperCase() === (asset.sku || '').toUpperCase())
+        : items.find((i) => (i.sku || '').toUpperCase() === epc || (i.barcode || '').toUpperCase() === epc);
+      return [
+        ...prev,
+        {
+          epc,
+          sku: matchedItem?.sku || asset?.sku || 'UNKNOWN',
+          name: matchedItem?.name || asset?.item_name || 'Chưa đăng ký',
+          quantity: 1,
+        },
+      ];
+    });
+  };
+
+  useEffect(() => {
+    return subscribeRfidTag((ev) => {
+      outboundRfidRef.current(ev.epc);
+    });
+  }, []);
 
   function handleAddScan() {
     const raw = scanInput.trim().toUpperCase();

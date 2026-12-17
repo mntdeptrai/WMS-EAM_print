@@ -20,6 +20,16 @@ import {
   loadAppConfig,
   saveAppConfig,
 } from '../services/api';
+import {
+  applyRfidConfig,
+  getRfidStatus,
+  listRfidPorts,
+  stopRfid,
+  subscribeRfidStatus,
+  subscribeRfidTag,
+  type RfidStatus,
+  type SerialPortInfo,
+} from '../services/rfid';
 import type {
   AccountInfo,
   AppConfig,
@@ -2061,18 +2071,58 @@ export function SalesReportPage({ onNotify }: PageProps) {
 }
 
 export function ConfigPage({ onNotify }: PageProps) {
-  const [tab, setTab] = useState<'server' | 'vietqr' | 'channel' | 'device'>('server');
+  const [tab, setTab] = useState<'device' | 'channel' | 'vietqr' | 'server'>('device');
   const [cfg, setCfg] = useState<AppConfig>(() => loadAppConfig());
   const [testing, setTesting] = useState(false);
+  const [ports, setPorts] = useState<SerialPortInfo[]>([]);
+  const [rfidStatus, setRfidStatus] = useState<RfidStatus | null>(null);
+  const [recentTags, setRecentTags] = useState<Array<{ epc: string; rssi: number; source: string }>>([]);
 
-  function handleSave() {
+  const refreshPorts = useCallback(async () => {
+    const [p, st] = await Promise.all([listRfidPorts(), getRfidStatus()]);
+    setPorts(p);
+    if (st) setRfidStatus(st);
+  }, []);
+
+  useEffect(() => {
+    void refreshPorts();
+    const unsubStatus = subscribeRfidStatus((st) => setRfidStatus(st));
+    const unsubTag = subscribeRfidTag((ev) => {
+      setRecentTags((prev) => [ev, ...prev.filter((x) => x.epc !== ev.epc)].slice(0, 8));
+    });
+    return () => {
+      unsubStatus();
+      unsubTag();
+    };
+  }, [refreshPorts]);
+
+  async function handleSave() {
     saveAppConfig(cfg);
-    onNotify('Đã lưu cấu hình.');
+    const st = await applyRfidConfig(cfg);
+    if (st) setRfidStatus(st);
+    onNotify('Đã lưu và áp dụng cấu hình.');
   }
 
   function handleUndo() {
     setCfg(loadAppConfig());
     onNotify('Đã hoàn tác về cấu hình đã lưu.');
+  }
+
+  async function handleReconnectRfid() {
+    saveAppConfig(cfg);
+    const st = await applyRfidConfig(cfg);
+    if (st) {
+      setRfidStatus(st);
+      onNotify(st.message || 'Đã cập nhật kết nối RFID.');
+    }
+  }
+
+  async function handleStopRfid() {
+    const st = await stopRfid();
+    if (st) {
+      setRfidStatus(st);
+      onNotify('Đã ngắt kết nối thiết bị RFID.');
+    }
   }
 
   async function handlePing() {
@@ -2093,7 +2143,7 @@ export function ConfigPage({ onNotify }: PageProps) {
         <div>
           <h1 className="text-[22px] font-bold text-[#161B26]">Cấu hình</h1>
           <p className="text-[13px] text-[#626B7C] mt-0.5">
-            Thiết lập máy chủ dữ liệu, thuế VAT, tài khoản nhận chuyển khoản VietQR và kênh bán hàng.
+            Thiết lập thiết bị RFID (Serial COM), kênh bán hàng, VietQR, thuế VAT và máy chủ dữ liệu.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -2101,7 +2151,7 @@ export function ConfigPage({ onNotify }: PageProps) {
             <RotateCcw className="w-4 h-4" />
             <span>Hoàn tác</span>
           </button>
-          <button type="button" onClick={handleSave} className="wms-btn-primary">
+          <button type="button" onClick={() => void handleSave()} className="wms-btn-primary">
             <Save className="w-4 h-4" />
             <span>Lưu cấu hình</span>
           </button>
@@ -2111,10 +2161,10 @@ export function ConfigPage({ onNotify }: PageProps) {
       <div className="flex gap-2">
         {(
           [
-            ['server', 'Máy chủ dữ liệu'],
-            ['vietqr', 'VietQR & Hóa đơn'],
+            ['device', 'Thiết bị RFID'],
             ['channel', 'Tích hợp bán hàng'],
-            ['device', 'Thiết bị & Hệ thống'],
+            ['vietqr', 'VietQR & Hóa đơn'],
+            ['server', 'Máy chủ dữ liệu'],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -2287,14 +2337,155 @@ export function ConfigPage({ onNotify }: PageProps) {
         )}
 
         {tab === 'device' && (
-          <div className="wms-card p-6 max-w-[680px] space-y-3 text-[13.5px] text-[#444D5E]">
-            <div className="text-[15px] font-bold text-[#161B26]">Thiết bị & Hệ thống (macOS)</div>
-            <p>
-              Trên macOS, máy quét mã vạch USB/Bluetooth hoạt động trực tiếp ở chế độ bàn phím (HID) tại ô quét của các màn hình Bán hàng, Nhập kho và Xuất điều chuyển.
-            </p>
-            <p>
-              Máy in tem ZPL (TCP/IP tự dò cổng hoặc USB qua macOS CUPS RAW) và cấu hình ghi chip RFID được thiết lập trong mục <strong>In tem → 3. Máy in & RFID</strong>.
-            </p>
+          <div className="grid grid-cols-12 gap-4 max-w-[980px]">
+            <div className="col-span-7 wms-card p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="text-[15px] font-bold text-[#161B26]">Thiết bị RFID (Serial COM)</div>
+                <button type="button" onClick={() => void refreshPorts()} className="wms-btn-secondary text-[12px] py-1 px-2.5">
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Quét cổng</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-semibold text-[#444D5E] mb-1">
+                    Cổng bàn đọc RFID (Chainway COM)
+                  </label>
+                  <select
+                    value={cfg.rfidReaderPort}
+                    onChange={(e) => setCfg({ ...cfg, rfidReaderPort: e.target.value })}
+                    className="wms-input w-full text-[12.5px]"
+                  >
+                    <option value="AUTO">Tự động dò (AUTO)</option>
+                    <option value="NONE">Không sử dụng (NONE)</option>
+                    {ports.map((p) => (
+                      <option key={p.port_name} value={p.port_name}>
+                        {p.port_name} — {p.description}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-[#444D5E] mb-1">
+                    Cổng máy cầm tay (Virtual COM)
+                  </label>
+                  <select
+                    value={cfg.rfidScannerPort}
+                    onChange={(e) => setCfg({ ...cfg, rfidScannerPort: e.target.value })}
+                    className="wms-input w-full text-[12.5px]"
+                  >
+                    <option value="AUTO">Tự động dò (AUTO)</option>
+                    <option value="NONE">Không sử dụng (NONE)</option>
+                    {ports.map((p) => (
+                      <option key={p.port_name} value={p.port_name}>
+                        {p.port_name} — {p.description}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[12.5px] font-semibold text-[#444D5E] mb-1">
+                  <span>Công suất phát</span>
+                  <span className="text-[#2563EB]">{cfg.rfidPowerDbm} dBm</span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={30}
+                  value={cfg.rfidPowerDbm}
+                  onChange={(e) => setCfg({ ...cfg, rfidPowerDbm: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[12.5px] font-semibold text-[#444D5E] mb-1">
+                  <span>Bộ lọc RSSI (0 = tắt lọc)</span>
+                  <span className="text-[#2563EB]">{cfg.rfidRssiFilter} dBm</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={cfg.rfidRssiFilter}
+                  onChange={(e) => setCfg({ ...cfg, rfidRssiFilter: Number(e.target.value) })}
+                  className="w-full"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cfg.rfidBeep}
+                  onChange={(e) => setCfg({ ...cfg, rfidBeep: e.target.checked })}
+                />
+                <span>Âm báo quét thẻ (Beep)</span>
+              </label>
+
+              <div className="flex gap-2 pt-1">
+                <button type="button" onClick={() => void handleReconnectRfid()} className="wms-btn-primary">
+                  Kết nối / Áp dụng ngay
+                </button>
+                <button type="button" onClick={() => void handleStopRfid()} className="wms-btn-danger">
+                  Ngắt kết nối
+                </button>
+              </div>
+            </div>
+
+            <div className="col-span-5 wms-card p-6 space-y-4">
+              <div className="text-[15px] font-bold text-[#161B26]">Trạng thái kết nối</div>
+              <div className="space-y-2 text-[13px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#444D5E]">Bàn đọc RFID:</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11.5px] font-semibold ${
+                      rfidStatus?.reader_connected
+                        ? 'bg-[#E1F4E8] text-[#15803D]'
+                        : 'bg-[#FAF9F5] text-[#626B7C] border border-[#E5E2D9]'
+                    }`}
+                  >
+                    {rfidStatus?.reader_connected ? rfidStatus.reader_port : 'Chưa kết nối'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#444D5E]">Máy cầm tay COM:</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11.5px] font-semibold ${
+                      rfidStatus?.scanner_connected
+                        ? 'bg-[#E1F4E8] text-[#15803D]'
+                        : 'bg-[#FAF9F5] text-[#626B7C] border border-[#E5E2D9]'
+                    }`}
+                  >
+                    {rfidStatus?.scanner_connected ? rfidStatus.scanner_port : 'Chưa kết nối'}
+                  </span>
+                </div>
+                {rfidStatus?.message && (
+                  <div className="text-[12px] text-[#626B7C] pt-1">{rfidStatus.message}</div>
+                )}
+              </div>
+
+              <div className="border-t border-[#E5E2D9] pt-3 space-y-2">
+                <div className="text-[12.5px] font-semibold text-[#444D5E]">
+                  Kiểm tra quét thẻ trực tiếp ({recentTags.length})
+                </div>
+                <div className="max-h-[180px] overflow-auto bg-[#FAF9F5] border border-[#E5E2D9] rounded-[8px] p-2 font-mono text-[11.5px] space-y-1">
+                  {recentTags.map((t) => (
+                    <div key={t.epc} className="flex justify-between bg-white px-2 py-1 rounded border border-[#E5E2D9]">
+                      <span>{t.epc}</span>
+                      <span className="text-[#626B7C]">{t.rssi !== 0 ? `${t.rssi} dBm` : t.source}</span>
+                    </div>
+                  ))}
+                  {recentTags.length === 0 && (
+                    <div className="text-[#626B7C] font-sans text-[12px] p-2">
+                      Đặt thẻ RFID lên bàn đọc để kiểm tra tín hiệu.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>

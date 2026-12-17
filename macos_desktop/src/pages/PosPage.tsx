@@ -18,6 +18,7 @@ import {
   getItemPrice,
   loadAppConfig,
 } from '../services/api';
+import { subscribeRfidTag } from '../services/rfid';
 import type {
   AccountInfo,
   SalesReturnRecord,
@@ -116,6 +117,17 @@ export function PosPage({ account, onNotify }: PosPageProps) {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const rfidHandlerRef = useRef<(epc: string) => void>(() => {});
+  rfidHandlerRef.current = (epc: string) => {
+    handleScanSubmit(epc, mode === 'return');
+  };
+
+  useEffect(() => {
+    return subscribeRfidTag((ev) => {
+      rfidHandlerRef.current(ev.epc);
+    });
+  }, []);
 
   const stockBySku = useMemo(() => {
     const map = new Map<string, number>();

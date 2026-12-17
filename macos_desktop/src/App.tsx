@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { LoginView } from './components/LoginView';
 import { Sidebar } from './components/Sidebar';
 import { CatalogPage } from './pages/CatalogPage';
@@ -13,6 +13,8 @@ import {
 import { PosPage } from './pages/PosPage';
 import { PrintPage } from './pages/PrintPage';
 import { InboundPage, OutboundPage, StocktakePage } from './pages/WarehousePages';
+import { loadAppConfig } from './services/api';
+import { applyRfidConfig, stopRfid } from './services/rfid';
 import type { AccountInfo, NavTab } from './types';
 
 interface ToastState {
@@ -31,6 +33,14 @@ export function App() {
       setToast((cur) => (cur?.msg === msg ? null : cur));
     }, 3500);
   }, []);
+
+  useEffect(() => {
+    if (!account) return;
+    void applyRfidConfig(loadAppConfig());
+    return () => {
+      void stopRfid();
+    };
+  }, [account]);
 
   if (!account) {
     return <LoginView onSuccess={(acc) => setAccount(acc)} />;

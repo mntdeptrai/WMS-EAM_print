@@ -278,6 +278,11 @@ export interface AppConfig {
   channelClientId: string;
   channelSecret: string;
   channelBranch: string;
+  rfidReaderPort: string;
+  rfidScannerPort: string;
+  rfidPowerDbm: number;
+  rfidRssiFilter: number;
+  rfidBeep: boolean;
 }
 
 export type LabelElementKind = 'Text' | 'Barcode' | 'QrCode' | 'Image' | 'Rect' | 'Line';

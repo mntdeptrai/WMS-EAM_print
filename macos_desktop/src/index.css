@@ -1,5 +1,28 @@
 @import "tailwindcss";
 
+:root {
+  --ground: #F6F4EE;
+  --surface: #FFFFFF;
+  --surface-tint: #FAF9F5;
+  --hairline: #E5E2D9;
+  --input-border: #D0CCC0;
+  --ink: #161B26;
+  --muted: #444D5E;
+  --faint: #626B7C;
+  --rail-hover: #F5F5F7;
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
+  --accent-press: #1E40AF;
+  --accent-soft: #E8EFFE;
+  --success: #15803D;
+  --success-soft: #E1F4E8;
+  --warn: #A64907;
+  --warn-soft: #FDF0DD;
+  --danger: #B91C1C;
+  --danger-soft: #FCE9E9;
+  --brand-sub: #C2410C;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -8,9 +31,135 @@ html, body, #root {
   height: 100%;
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  background-color: var(--ground);
+  color: var(--ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 input, select, textarea {
   user-select: text;
+}
+
+.wms-card {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+
+.wms-stat-strip {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+
+.wms-input {
+  background: var(--surface);
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 13.5px;
+  padding: 7px 11px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.wms-input:focus {
+  border-color: var(--accent);
+}
+
+.wms-btn-primary {
+  background: var(--accent);
+  color: #FFFFFF;
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.15s;
+}
+
+.wms-btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.wms-btn-primary:active {
+  background: var(--accent-press);
+}
+
+.wms-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wms-btn-secondary {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--input-border);
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.15s;
+}
+
+.wms-btn-secondary:hover {
+  background: var(--surface-tint);
+}
+
+.wms-btn-secondary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wms-btn-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid #F7CACA;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color 0.15s;
+}
+
+.wms-btn-danger:hover {
+  background: #FAD8D8;
+}
+
+.wms-btn-danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .wms-printable, .wms-printable * {
+    visibility: visible;
+  }
+  .wms-printable {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #FFFFFF;
+    padding: 16px;
+  }
 }

@@ -84,6 +84,29 @@ export function createBuiltInTemplates(): LabelTemplate[] {
         { id: 'r6', kind: 'Text', x: 51.5, y: 19, width: 16.5, height: 4.5, text: 'RFID UHF', fontFamily: 'Arial', fontSize: 6.5, bold: true, italic: false, underline: false, wrapText: false, align: 'Center', showHri: true, borderWidth: 0.4 },
       ],
     },
+    {
+      name: 'Tem giá bán 40x25mm',
+      widthMm: 40,
+      heightMm: 25,
+      rfid: {
+        enabled: false,
+        payloadTemplate: '{{rfid_epc}}',
+        memoryBank: 'EPC',
+        payloadEncoding: 'HEX',
+        wordOffset: 0,
+        readWritePositionDots: 0,
+        voidOnErrorLengthDots: 0,
+        retryCount: 3,
+        onErrorAction: 'None',
+        accessPassword: '',
+        lockAfterWrite: false,
+      },
+      elements: [
+        { id: 'p1', kind: 'Text', x: 2, y: 1.5, width: 36, height: 5.5, text: '{{name}}', fontFamily: 'Arial', fontSize: 8, bold: true, italic: false, underline: false, wrapText: false, align: 'Center', showHri: true, borderWidth: 0.4 },
+        { id: 'p2', kind: 'Barcode', x: 3, y: 7.5, width: 34, height: 10, text: '{{sku}}', fontFamily: 'Arial', fontSize: 6.5, bold: false, italic: false, underline: false, wrapText: false, align: 'Center', showHri: true, borderWidth: 0.4 },
+        { id: 'p3', kind: 'Text', x: 2, y: 18.5, width: 36, height: 5, text: '{{retail_price}} đ', fontFamily: 'Arial', fontSize: 9.5, bold: true, italic: false, underline: false, wrapText: false, align: 'Center', showHri: true, borderWidth: 0.4 },
+      ],
+    },
   ];
 }
 
@@ -227,7 +250,15 @@ export async function renderTemplateToCanvas(
         if (cur) lines.push(cur);
         const lh = fontPx * 1.15;
         const startY = y + h / 2 - ((lines.length - 1) * lh) / 2;
-        lines.forEach((ln, idx) => ctx.fillText(ln, drawX, startY + idx * lh));
+        lines.forEach((ln, idx) => {
+          const ly = startY + idx * lh;
+          ctx.fillText(ln, drawX, ly);
+          if (el.underline && ln) {
+            const tw = Math.min(w, ctx.measureText(ln).width);
+            const ux = el.align === 'Center' ? drawX - tw / 2 : el.align === 'Right' ? drawX - tw : drawX;
+            ctx.fillRect(ux, ly + fontPx * 0.45, tw, Math.max(1, fontPx * 0.08));
+          }
+        });
       } else {
         ctx.fillText(text, drawX, y + h / 2);
         if (el.underline && text) {
@@ -266,7 +297,10 @@ export async function renderTemplateToCanvas(
       await new Promise<void>((resolve) => {
         const img = new Image();
         img.onload = () => {
-          ctx.drawImage(img, x, y, w, h);
+          const scale = Math.min(w / Math.max(1, img.naturalWidth), h / Math.max(1, img.naturalHeight));
+          const dw = img.naturalWidth * scale;
+          const dh = img.naturalHeight * scale;
+          ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
           resolve();
         };
         img.onerror = () => resolve();
@@ -366,7 +400,7 @@ export function serializeTemplateXml(tpl: LabelTemplate): string {
         `    <LabelElement><Id>${esc(e.id)}</Id><Kind>${esc(e.kind)}</Kind><X>${e.x}</X><Y>${e.y}</Y><Width>${e.width}</Width><Height>${e.height}</Height><Text>${esc(e.text)}</Text><FontFamily>${esc(e.fontFamily)}</FontFamily><FontSize>${e.fontSize}</FontSize><Bold>${e.bold}</Bold><Italic>${e.italic}</Italic><Underline>${e.underline}</Underline><WrapText>${e.wrapText}</WrapText><Align>${esc(e.align)}</Align><ShowHri>${e.showHri}</ShowHri><BorderWidth>${e.borderWidth}</BorderWidth></LabelElement>`,
     )
     .join('\n');
-  return `<?xml version="1.0" encoding="utf-8"?>\n<LabelTemplate>\n  <Name>${esc(tpl.name)}</Name>\n  <WidthMm>${tpl.widthMm}</WidthMm>\n  <HeightMm>${tpl.heightMm}</HeightMm>\n  <Elements>\n${els}\n  </Elements>\n  <Rfid><Enabled>${tpl.rfid.enabled}</Enabled><PayloadTemplate>${esc(tpl.rfid.payloadTemplate)}</PayloadTemplate><MemoryBank>${esc(tpl.rfid.memoryBank)}</MemoryBank><PayloadEncoding>${esc(tpl.rfid.payloadEncoding)}</PayloadEncoding><RetryCount>${tpl.rfid.retryCount}</RetryCount></Rfid>\n</LabelTemplate>`;
+  return `<?xml version="1.0" encoding="utf-8"?>\n<LabelTemplate>\n  <Name>${esc(tpl.name)}</Name>\n  <WidthMm>${tpl.widthMm}</WidthMm>\n  <HeightMm>${tpl.heightMm}</HeightMm>\n  <Elements>\n${els}\n  </Elements>\n  <Rfid><Enabled>${tpl.rfid.enabled}</Enabled><PayloadTemplate>${esc(tpl.rfid.payloadTemplate)}</PayloadTemplate><MemoryBank>${esc(tpl.rfid.memoryBank)}</MemoryBank><PayloadEncoding>${esc(tpl.rfid.payloadEncoding)}</PayloadEncoding><WordOffset>${tpl.rfid.wordOffset}</WordOffset><ReadWritePositionDots>${tpl.rfid.readWritePositionDots}</ReadWritePositionDots><VoidOnErrorLengthDots>${tpl.rfid.voidOnErrorLengthDots}</VoidOnErrorLengthDots><RetryCount>${tpl.rfid.retryCount}</RetryCount><OnErrorAction>${esc(tpl.rfid.onErrorAction)}</OnErrorAction><AccessPassword>${esc(tpl.rfid.accessPassword)}</AccessPassword><LockAfterWrite>${tpl.rfid.lockAfterWrite}</LockAfterWrite></Rfid>\n</LabelTemplate>`;
 }
 
 export function parseImportedTemplate(raw: string, filename: string, dpi: number): LabelTemplate {
@@ -410,13 +444,13 @@ export function parseImportedTemplate(raw: string, filename: string, dpi: number
         payloadTemplate: get(doc, 'PayloadTemplate', '{{rfid_epc}}'),
         memoryBank: get(doc, 'MemoryBank', 'EPC') === 'USER' ? 'USER' : 'EPC',
         payloadEncoding: get(doc, 'PayloadEncoding', 'HEX') === 'ASCII' ? 'ASCII' : 'HEX',
-        wordOffset: 0,
-        readWritePositionDots: 0,
-        voidOnErrorLengthDots: 0,
+        wordOffset: Number(get(doc, 'WordOffset', '0')) || 0,
+        readWritePositionDots: Number(get(doc, 'ReadWritePositionDots', '0')) || 0,
+        voidOnErrorLengthDots: Number(get(doc, 'VoidOnErrorLengthDots', '0')) || 0,
         retryCount: Number(get(doc, 'RetryCount', '3')) || 3,
-        onErrorAction: 'None',
-        accessPassword: '',
-        lockAfterWrite: false,
+        onErrorAction: (get(doc, 'OnErrorAction', 'None') as LabelTemplate['rfid']['onErrorAction']),
+        accessPassword: get(doc, 'AccessPassword', ''),
+        lockAfterWrite: get(doc, 'LockAfterWrite', 'false') === 'true',
       },
     };
   }
@@ -436,21 +470,51 @@ export function parseImportedTemplate(raw: string, filename: string, dpi: number
       const x = Math.round((Number(m[1]) / dotsPerMm) * 10) / 10;
       const y = Math.round((Number(m[2]) / dotsPerMm) * 10) / 10;
       const body = m[3];
+      const gb = body.match(/\^GB(\d+),(\d+),(\d+)/i);
+      if (gb) {
+        const gw = Math.max(2, Math.round((Number(gb[1]) / dotsPerMm) * 10) / 10);
+        const gh = Math.max(0.5, Math.round((Number(gb[2]) / dotsPerMm) * 10) / 10);
+        const gt = Math.max(0.2, Math.round((Number(gb[3]) / dotsPerMm) * 10) / 10);
+        const isLine = gh <= Math.max(1.5, gt * 1.5);
+        elements.push({
+          id: `zpl_${idx++}`,
+          kind: isLine ? 'Line' : 'Rect',
+          x,
+          y,
+          width: gw,
+          height: isLine ? Math.max(1, gh) : Math.max(2, gh),
+          text: '',
+          fontFamily: 'Arial',
+          fontSize: 8.5,
+          bold: false,
+          italic: false,
+          underline: false,
+          wrapText: false,
+          align: 'Left',
+          showHri: false,
+          borderWidth: gt,
+        });
+        continue;
+      }
       const fd = body.match(/\^FD([\s\S]*)/i);
       if (!fd) continue;
       const txt = fd[1].trim();
       const isBar = /\^B[C3]/i.test(body);
       const isQr = /\^BQ/i.test(body);
+      const fontMatch = body.match(/\^A[0-9A-Z][NRI]?,(\d+)/i);
+      const barMatch = body.match(/\^B[C3][NRI]?,(\d+)/i);
+      const parsedFontPt = fontMatch ? Math.max(4, Math.min(72, Math.round((Number(fontMatch[1]) / dotsPerMm) * 2.835 * 2) / 2)) : 8.5;
+      const parsedBarH = barMatch ? Math.max(4, Math.round((Number(barMatch[1]) / dotsPerMm) * 10) / 10) : 10;
       elements.push({
         id: `zpl_${idx++}`,
         kind: isBar ? 'Barcode' : isQr ? 'QrCode' : 'Text',
         x,
         y,
         width: isQr ? 16 : Math.max(12, widthMm - x - 2),
-        height: isQr ? 16 : isBar ? 10 : 5,
+        height: isQr ? 16 : isBar ? parsedBarH : Math.max(4, parsedFontPt * 0.55),
         text: isQr && txt.length > 3 && txt[2] === ',' ? txt.slice(3) : txt,
         fontFamily: 'Arial',
-        fontSize: 8.5,
+        fontSize: parsedFontPt,
         bold: false,
         italic: false,
         underline: false,

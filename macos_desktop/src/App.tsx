@@ -37,7 +37,7 @@ export function App() {
   }
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[#F6F5F1]">
+    <div className="h-screen w-screen flex overflow-hidden bg-[#F6F4EE] text-[#161B26]">
       <Sidebar
         active={activeTab}
         account={account}
@@ -48,7 +48,7 @@ export function App() {
         }}
       />
 
-      <main className="flex-1 min-w-0 h-full p-5 overflow-hidden relative">
+      <main className="flex-1 min-w-0 h-full px-9 pt-[30px] pb-7 overflow-hidden relative">
         {activeTab === 'pos' && <PosPage account={account} onNotify={notify} />}
         {activeTab === 'catalog' && <CatalogPage onNotify={notify} />}
         {activeTab === 'inbound' && <InboundPage onNotify={notify} />}
@@ -57,15 +57,15 @@ export function App() {
         {activeTab === 'print' && <PrintPage onNotify={notify} />}
         {activeTab === 'customers' && <CustomersPage onNotify={notify} />}
         {activeTab === 'coupons' && <CouponsPage onNotify={notify} />}
-        {activeTab === 'accounts' && <AccountsPage onNotify={notify} />}
+        {activeTab === 'accounts' && <AccountsPage currentAccount={account} onNotify={notify} />}
         {activeTab === 'reports' && <InventoryReportPage onNotify={notify} />}
         {activeTab === 'sales_reports' && <SalesReportPage onNotify={notify} />}
         {activeTab === 'config' && <ConfigPage onNotify={notify} />}
 
         {toast && (
           <div
-            className={`fixed bottom-5 right-5 px-4 py-2.5 rounded-xl text-xs font-medium text-white shadow-lg ${
-              toast.isError ? 'bg-[#B91C1C]' : 'bg-[#111827]'
+            className={`fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-[12px] text-[13px] font-medium text-white shadow-lg ${
+              toast.isError ? 'bg-[#B91C1C]' : 'bg-[#161B26]'
             }`}
           >
             {toast.msg}

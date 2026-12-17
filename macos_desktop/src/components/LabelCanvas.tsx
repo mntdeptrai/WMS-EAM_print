@@ -141,6 +141,7 @@ export function LabelCanvas({
   function startDrag(e: React.PointerEvent, el: LabelElement, mode: DragMode) {
     if (!interactive) return;
     e.stopPropagation();
+    hostRef.current?.focus();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     onSelect?.(el.id);
     dragRef.current = { mode, el: { ...el }, startX: e.clientX, startY: e.clientY };

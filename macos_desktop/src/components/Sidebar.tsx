@@ -36,27 +36,28 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof ShoppingBag; ad
 ];
 
 export function Sidebar({ active, account, onSelect, onLogout }: SidebarProps) {
-  const isAdmin =
-    !account.role ||
-    account.role.toLowerCase().includes('admin') ||
-    account.role.toLowerCase().includes('quản trị');
+  const roleUpper = (account.role || '').toUpperCase();
+  const isAdmin = !roleUpper || roleUpper === 'ADMIN' || roleUpper.includes('QUẢN TRỊ');
+  const roleLabel = isAdmin ? 'Quản trị viên (Admin)' : 'Nhân viên bán hàng';
 
   return (
-    <aside className="w-[248px] shrink-0 bg-white border-r border-[#E6E4DD] flex flex-col justify-between h-full">
-      <div className="p-4">
-        <div className="flex items-center gap-3 px-2 py-2 mb-4">
-          <div className="w-9 h-9 rounded-xl bg-[#1D4ED8]/10 text-[#1D4ED8] flex items-center justify-center font-bold text-sm">
-            W
+    <aside className="w-[264px] shrink-0 bg-white border-r border-[#E5E2D9] flex flex-col justify-between h-full select-none">
+      <div className="flex-1 overflow-y-auto">
+        <div className="h-[112px] px-[18px] flex items-center gap-3">
+          <div className="w-[54px] h-[54px] shrink-0 rounded-[13px] border border-[#E5E2D9] bg-white p-[3px] flex items-center justify-center overflow-hidden">
+            <img
+              src="/logo.png"
+              alt="WMS & EAM"
+              className="w-full h-full object-contain rounded-[10px]"
+            />
           </div>
-          <div>
-            <div className="text-[15px] font-semibold text-[#111827] leading-tight">Kho hàng</div>
-            <div className="text-[11px] font-semibold tracking-wider text-[#B45309] uppercase">
-              WMS & EAM · macOS
-            </div>
+          <div className="min-w-0">
+            <div className="text-[20px] font-bold text-[#161B26] leading-tight truncate">Kho hàng</div>
+            <div className="text-[12.5px] font-semibold text-[#C2410C] mt-0.5 truncate">WMS & EAM</div>
           </div>
         </div>
 
-        <nav className="space-y-1">
+        <nav className="px-3 pb-2 space-y-[2px]">
           {NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
             const Icon = item.icon;
             const isActive = active === item.id;
@@ -65,13 +66,13 @@ export function Sidebar({ active, account, onSelect, onLogout }: SidebarProps) {
                 key={item.id}
                 type="button"
                 onClick={() => onSelect(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-medium transition-colors cursor-pointer ${
+                className={`w-full h-[44px] flex items-center gap-3 px-3 rounded-[9px] text-[13.5px] font-medium transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-[#111827] text-white'
-                    : 'text-[#374151] hover:bg-[#F3F2EE] hover:text-[#111827]'
+                    ? 'bg-[#161B26] text-white'
+                    : 'text-[#161B26] hover:bg-[#F5F5F7]'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className="w-[17px] h-[17px] shrink-0" />
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -79,18 +80,18 @@ export function Sidebar({ active, account, onSelect, onLogout }: SidebarProps) {
         </nav>
       </div>
 
-      <div className="p-4 border-t border-[#ECEAE3] space-y-2">
-        <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+      <div className="px-3 pb-3">
+        <div className="border-t border-[#E5E2D9] pt-3 pb-2 px-1 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-[#111827] truncate">
+            <div className="text-[13.5px] font-semibold text-[#161B26] truncate">
               {account.full_name || account.username}
             </div>
-            <div className="text-[11px] text-[#6B7280] truncate">{account.role || 'Nhân viên'}</div>
+            <div className="text-[11.5px] text-[#626B7C] truncate mt-0.5">{roleLabel}</div>
           </div>
           <button
             type="button"
             onClick={onLogout}
-            className="px-2.5 py-1 text-[12px] font-medium rounded-lg border border-[#E5E7EB] text-[#374151] hover:bg-[#F3F4F6] cursor-pointer shrink-0"
+            className="px-2.5 py-1.5 text-[12px] font-medium rounded-[8px] border border-[#D0CCC0] bg-white text-[#161B26] hover:bg-[#FAF9F5] cursor-pointer shrink-0"
           >
             Đăng xuất
           </button>
@@ -100,13 +101,13 @@ export function Sidebar({ active, account, onSelect, onLogout }: SidebarProps) {
           <button
             type="button"
             onClick={() => onSelect('config')}
-            className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+            className={`w-full h-[44px] flex items-center gap-3 px-3 rounded-[9px] text-[13.5px] font-medium transition-colors cursor-pointer ${
               active === 'config'
-                ? 'bg-[#111827] text-white'
-                : 'text-[#4B5563] hover:bg-[#F3F2EE]'
+                ? 'bg-[#161B26] text-white'
+                : 'text-[#161B26] hover:bg-[#F5F5F7]'
             }`}
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-[17px] h-[17px] shrink-0" />
             <span>Cấu hình</span>
           </button>
         )}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import * as XLSX from 'xlsx';
 import { LabelCanvas } from '../components/LabelCanvas';
@@ -16,6 +16,7 @@ import {
   serializeTemplateXml,
 } from '../services/labelEngine';
 import type {
+  InboundReceipt,
   LabelElement,
   LabelElementKind,
   LabelTemplate,
@@ -59,6 +60,13 @@ export function PrintPage({ onNotify }: PrintPageProps) {
   const [previewRowIdx, setPreviewRowIdx] = useState(0);
 
   const [catalogCache, setCatalogCache] = useState<WmsItem[]>([]);
+  const [inboundReceipts, setInboundReceipts] = useState<InboundReceipt[]>([]);
+  const [selectedReceiptId, setSelectedReceiptId] = useState('');
+  const [fileStatus, setFileStatus] = useState('Chưa chọn tệp dữ liệu');
+  const [printing, setPrinting] = useState(false);
+  const [saveAsModal, setSaveAsModal] = useState<string | null>(null);
+  const epcSeedRef = useRef<number>(0);
+
   const [newSku, setNewSku] = useState('');
   const [newName, setNewName] = useState('');
   const [newPrice, setNewPrice] = useState('0');
@@ -133,30 +141,41 @@ export function PrintPage({ onNotify }: PrintPageProps) {
         );
       } else {
         const receipts = await api.getInboundReceipts();
-        const mapped: PrintDataRow[] = [];
-        for (const r of receipts) {
-          for (const ln of r.lines ?? []) {
-            mapped.push({
-              selected: false,
-              copies: Math.max(1, ln.qty ?? ln.quantity ?? 1),
-              values: {
-                receipt_code: r.code || r.receipt_code || r.id,
-                sku: ln.sku || '',
-                name: ln.name || ln.item_name || '',
-                unit: ln.unit || 'Cái',
-                retail_price: String(ln.unit_price ?? 0),
-                rfid_epc: ln.rfid_epc || ln.epc || '',
-              },
-            });
-          }
-        }
-        setColumns(['receipt_code', 'sku', 'name', 'unit', 'rfid_epc']);
-        setRows(mapped);
+        setInboundReceipts(receipts);
+        const targetId = selectedReceiptId && receipts.some((r) => r.id === selectedReceiptId)
+          ? selectedReceiptId
+          : receipts[0]?.id ?? '';
+        setSelectedReceiptId(targetId);
+        applyInboundReceiptRows(receipts, targetId);
       }
       setPreviewRowIdx(0);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Lỗi tải dữ liệu DB.', true);
     }
+  }
+
+  function applyInboundReceiptRows(receipts: InboundReceipt[], receiptId: string) {
+    const target = receipts.find((r) => r.id === receiptId);
+    const mapped: PrintDataRow[] = [];
+    if (target) {
+      for (const ln of target.lines ?? []) {
+        mapped.push({
+          selected: false,
+          copies: Math.max(1, ln.qty ?? ln.quantity ?? 1),
+          values: {
+            receipt_code: target.code || target.receipt_code || target.id,
+            sku: ln.sku || '',
+            name: ln.name || ln.item_name || '',
+            unit: ln.unit || 'Cái',
+            retail_price: String(ln.unit_price ?? 0),
+            rfid_epc: ln.rfid_epc || ln.epc || '',
+          },
+        });
+      }
+    }
+    setColumns(['receipt_code', 'sku', 'name', 'unit', 'rfid_epc']);
+    setRows(mapped);
+    setPreviewRowIdx(0);
   }
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -182,6 +201,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
         }),
       );
       setPreviewRowIdx(0);
+      setFileStatus(`${file.name} (${jsonRows.length} dòng, ${cols.length} cột)`);
       onNotify(`Đã nạp ${jsonRows.length} dòng từ ${file.name}.`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Không đọc được tệp.', true);
@@ -195,7 +215,9 @@ export function PrintPage({ onNotify }: PrintPageProps) {
     }
     const skuVal = newSku.trim() || 'SKU-NEW';
     const nameVal = newName.trim() || skuVal;
-    const ts = Date.now();
+    const nowTs = Date.now();
+    const ts = nowTs <= epcSeedRef.current ? epcSeedRef.current + 1 : nowTs;
+    epcSeedRef.current = ts;
     const generated: PrintDataRow[] = [];
     for (let i = 0; i < newCount; i++) {
       const epc = await generateAutoEpc24(newPrefix, ts, i + 1);
@@ -257,9 +279,25 @@ export function PrintPage({ onNotify }: PrintPageProps) {
       kind,
       x: 2,
       y: 2,
-      width: kind === 'QrCode' ? 16 : Math.min(40, currentTemplate.widthMm - 4),
-      height: kind === 'QrCode' ? 16 : kind === 'Barcode' ? 11 : kind === 'Line' ? 2 : 6,
-      text: kind === 'Barcode' ? '{{sku}}' : kind === 'QrCode' ? '{{rfid_epc}}' : '{{name}}',
+      width:
+        kind === 'QrCode'
+          ? 14
+          : kind === 'Image'
+            ? 12
+            : kind === 'Rect'
+              ? Math.min(30, currentTemplate.widthMm - 4)
+              : Math.min(40, currentTemplate.widthMm - 4),
+      height:
+        kind === 'QrCode'
+          ? 14
+          : kind === 'Image' || kind === 'Rect'
+            ? 12
+            : kind === 'Barcode'
+              ? 11
+              : kind === 'Line'
+                ? 2
+                : 6,
+      text: kind === 'Barcode' ? '{{sku}}' : kind === 'QrCode' ? '{{sku}}' : '{{name}}',
       fontFamily: 'Arial',
       fontSize: 8.5,
       bold: false,
@@ -274,18 +312,21 @@ export function PrintPage({ onNotify }: PrintPageProps) {
     setSelectedElId(id);
   }
 
-  async function handleSaveTemplate(saveAs: boolean) {
+  async function handleSaveTemplate(saveAs: boolean, customName?: string) {
     if (!currentTemplate) return;
+    if (saveAs && !customName) {
+      setSaveAsModal(`${currentTemplate.name} (bản sao)`);
+      return;
+    }
     let nextList = [...templates];
     let targetName = currentTemplate.name;
-    if (saveAs) {
-      const entered = window.prompt('Nhập tên mẫu tem mới:', `${currentTemplate.name} (bản sao)`);
-      if (!entered?.trim()) return;
-      targetName = entered.trim();
+    if (saveAs && customName?.trim()) {
+      targetName = customName.trim();
       const copy: LabelTemplate = { ...currentTemplate, name: targetName };
       nextList = [...nextList.filter((t) => t.name !== targetName), copy];
       setTemplates(nextList);
       setActiveTemplateName(targetName);
+      setSaveAsModal(null);
     }
     await saveTemplates(nextList);
     const nextCfg = { ...settings, lastTemplateName: targetName };
@@ -299,6 +340,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
       onNotify('Cần giữ lại ít nhất 1 mẫu tem.', true);
       return;
     }
+    if (!window.confirm(`Xóa mẫu tem "${currentTemplate.name}"?`)) return;
     const next = templates.filter((t) => t.name !== currentTemplate.name);
     setTemplates(next);
     setActiveTemplateName(next[0].name);
@@ -343,11 +385,17 @@ export function PrintPage({ onNotify }: PrintPageProps) {
     try {
       const raw = await file.text();
       const imported = parseImportedTemplate(raw, file.name, settings.dpi);
-      const next = [...templates.filter((t) => t.name !== imported.name), imported];
+      let finalTemplate = imported;
+      if (templates.some((t) => t.name === imported.name)) {
+        if (!window.confirm(`Mẫu "${imported.name}" đã tồn tại. Bấm OK để ghi đè, Cancel để lưu thành tên mới.`)) {
+          finalTemplate = { ...imported, name: `${imported.name} (import)` };
+        }
+      }
+      const next = [...templates.filter((t) => t.name !== finalTemplate.name), finalTemplate];
       setTemplates(next);
-      setActiveTemplateName(imported.name);
+      setActiveTemplateName(finalTemplate.name);
       await saveTemplates(next);
-      onNotify(`Đã nhập mẫu tem: ${imported.name}`);
+      onNotify(`Đã nhập mẫu tem: ${finalTemplate.name}`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Lỗi nhập mẫu tem.', true);
     }
@@ -400,6 +448,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
       onNotify('Chưa chọn dòng dữ liệu nào để in.', true);
       return;
     }
+    setPrinting(true);
     try {
       const zpl = await buildBatchZpl(currentTemplate, jobs, settings);
       const msg =
@@ -409,6 +458,8 @@ export function PrintPage({ onNotify }: PrintPageProps) {
       onNotify(msg);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setPrinting(false);
     }
   }
 
@@ -466,15 +517,23 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                     type="button"
                     onClick={() => {
                       setSourceMode(m);
-                      if (m === 'DB') void loadDbData(dbSource);
+                      if (m === 'DB') {
+                        void loadDbData(dbSource);
+                      } else if (m === 'FILE') {
+                        setRows([]);
+                        setFileStatus('Chưa chọn tệp dữ liệu');
+                      } else {
+                        setColumns(['sku', 'name', 'retail_price', 'unit', 'rfid_epc']);
+                        setRows([]);
+                      }
                     }}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
                       sourceMode === m
                         ? 'bg-[#2563EB] text-white'
-                        : 'bg-white border border-[#E5E7EB] text-[#374151]'
+                        : 'bg-white border border-[#D0CCC0] text-[#161B26]'
                     }`}
                   >
-                    {m === 'DB' ? 'In theo DB' : m === 'FILE' ? 'In theo File' : '+ In tem mới (EPC tự sinh)'}
+                    {m === 'DB' ? 'In theo DB' : m === 'FILE' ? 'In theo File' : '+ In tem mới'}
                   </button>
                 ))}
               </div>
@@ -484,7 +543,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
             </div>
 
             {sourceMode === 'DB' && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <select
                   value={dbSource}
                   onChange={(e) => {
@@ -492,28 +551,45 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                     setDbSource(v);
                     void loadDbData(v);
                   }}
-                  className="px-3 py-1.5 text-xs rounded-xl border border-[#D1D5DB]"
+                  className="px-3 py-1.5 text-xs rounded-xl border border-[#D0CCC0]"
                 >
                   <option value="items">Danh mục sản phẩm</option>
-                  <option value="assets">Thẻ RFID (Assets)</option>
+                  <option value="assets">Tài sản / RFID EPC</option>
                   <option value="inbound">Phiếu nhập kho</option>
                 </select>
+                {dbSource === 'inbound' && (
+                  <select
+                    value={selectedReceiptId}
+                    onChange={(e) => {
+                      setSelectedReceiptId(e.target.value);
+                      applyInboundReceiptRows(inboundReceipts, e.target.value);
+                    }}
+                    className="px-3 py-1.5 text-xs rounded-xl border border-[#D0CCC0] max-w-[260px]"
+                  >
+                    {inboundReceipts.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.code || r.receipt_code || r.id} {r.supplier_name ? `· ${r.supplier_name}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={() => void loadDbData(dbSource)}
-                  className="px-3 py-1.5 text-xs rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] cursor-pointer"
+                  className="px-3 py-1.5 text-xs rounded-xl border border-[#D0CCC0] bg-[#FAF9F5] cursor-pointer"
                 >
-                  Tải lại DB
+                  Tải lại
                 </button>
               </div>
             )}
 
             {sourceMode === 'FILE' && (
-              <div className="flex items-center gap-2">
-                <label className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-[#2563EB] text-white cursor-pointer">
-                  Chọn tệp CSV / Excel
+              <div className="flex items-center gap-3">
+                <label className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-[#2563EB] text-white cursor-pointer shrink-0">
+                  Chọn file CSV / Excel
                   <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={(e) => void handleFileUpload(e)} />
                 </label>
+                <span className="text-xs text-[#626B7C] truncate">{fileStatus}</span>
               </div>
             )}
 
@@ -541,7 +617,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                 </div>
                 <div className="col-span-2">
                   <label className="block text-[11px] text-[#6B7280] mb-0.5">Tiền tố EPC</label>
-                  <input value={newPrefix} onChange={(e) => setNewPrefix(e.target.value)} className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D1D5DB] bg-white" />
+                  <input maxLength={12} value={newPrefix} onChange={(e) => setNewPrefix(e.target.value.toUpperCase())} className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[#D0CCC0] bg-white font-mono" />
                 </div>
                 <div className="col-span-2">
                   <label className="block text-[11px] text-[#6B7280] mb-0.5">SL tem</label>
@@ -568,7 +644,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                     onClick={() => void handleGenerateNewTags()}
                     className="w-full py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
                   >
-                    + Sinh danh sách tem (EPC tự động)
+                    + Sinh danh sách tem
                   </button>
                 </div>
                 <div className="col-span-2">
@@ -592,15 +668,21 @@ export function PrintPage({ onNotify }: PrintPageProps) {
               />
               <button
                 type="button"
-                onClick={() => setRows((prev) => prev.map((r) => ({ ...r, selected: true })))}
-                className="px-3 py-1.5 text-xs rounded-xl border border-[#E5E7EB] cursor-pointer"
+                onClick={() => {
+                  const visibleSet = new Set(filteredRows.map((x) => x.idx));
+                  setRows((prev) => prev.map((r, i) => (visibleSet.has(i) ? { ...r, selected: true } : r)));
+                }}
+                className="px-3 py-1.5 text-xs rounded-xl border border-[#D0CCC0] cursor-pointer"
               >
                 Chọn tất cả
               </button>
               <button
                 type="button"
-                onClick={() => setRows((prev) => prev.map((r) => ({ ...r, selected: false })))}
-                className="px-3 py-1.5 text-xs rounded-xl border border-[#E5E7EB] cursor-pointer"
+                onClick={() => {
+                  const visibleSet = new Set(filteredRows.map((x) => x.idx));
+                  setRows((prev) => prev.map((r, i) => (visibleSet.has(i) ? { ...r, selected: false } : r)));
+                }}
+                className="px-3 py-1.5 text-xs rounded-xl border border-[#D0CCC0] cursor-pointer"
               >
                 Bỏ chọn
               </button>
@@ -665,8 +747,11 @@ export function PrintPage({ onNotify }: PrintPageProps) {
               <span className="text-xs text-[#6B7280] shrink-0">Mẫu tem:</span>
               <select
                 value={currentTemplate.name}
-                onChange={(e) => setActiveTemplateName(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 text-xs rounded-xl border border-[#D1D5DB]"
+                onChange={(e) => {
+                  setActiveTemplateName(e.target.value);
+                  updateSettings({ lastTemplateName: e.target.value });
+                }}
+                className="flex-1 px-2.5 py-1.5 text-xs rounded-xl border border-[#D0CCC0]"
               >
                 {templates.map((t) => (
                   <option key={t.name} value={t.name}>{t.name}</option>
@@ -715,23 +800,30 @@ export function PrintPage({ onNotify }: PrintPageProps) {
             <div className="space-y-2">
               <button
                 type="button"
+                disabled={printing}
                 onClick={() => void executePrint(false)}
-                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-55 text-white text-sm font-semibold cursor-pointer"
               >
-                In hàng loạt
+                {printing
+                  ? 'Đang gửi lệnh in...'
+                  : totalCopies > 0
+                    ? `In hàng loạt (${totalCopies} tem)`
+                    : 'In hàng loạt'}
               </button>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={printing}
                   onClick={() => void executePrint(true)}
-                  className="py-2 rounded-xl border border-[#D1D5DB] text-xs font-semibold cursor-pointer"
+                  className="py-2 rounded-xl border border-[#D0CCC0] text-xs font-semibold cursor-pointer disabled:opacity-55"
                 >
                   In thử 1 tem
                 </button>
                 <button
                   type="button"
+                  disabled={printing}
                   onClick={() => void openZplPreview()}
-                  className="py-2 rounded-xl border border-[#D1D5DB] text-xs font-semibold cursor-pointer"
+                  className="py-2 rounded-xl border border-[#D0CCC0] text-xs font-semibold cursor-pointer disabled:opacity-55"
                 >
                   Xem mã ZPL
                 </button>
@@ -895,9 +987,21 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                     <select
                       value={insertToken}
                       onChange={(e) => setInsertToken(e.target.value)}
-                      className="flex-1 px-2 py-1 rounded-lg border border-[#D1D5DB]"
+                      className="flex-1 px-2 py-1 rounded-lg border border-[#D0CCC0]"
                     >
-                      {['{{name}}', '{{sku}}', '{{retail_price}}', '{{unit}}', '{{rfid_epc}}', '{{date}}', '{{index}}'].map((tok) => (
+                      {Array.from(
+                        new Set([
+                          ...columns.map((c) => `{{${c}}}`),
+                          '{{name}}',
+                          '{{sku}}',
+                          '{{retail_price}}',
+                          '{{unit}}',
+                          '{{rfid_epc}}',
+                          '{{date}}',
+                          '{{time}}',
+                          '{{index}}',
+                        ])
+                      ).map((tok) => (
                         <option key={tok} value={tok}>{tok}</option>
                       ))}
                     </select>
@@ -992,6 +1096,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                       <div>
                         <label className="block text-[#6B7280] mb-0.5">Căn lề</label>
                         <select
+                          disabled={selectedElement.kind === 'Barcode'}
                           value={selectedElement.align}
                           onChange={(e) =>
                             updateCurrentTemplate((tpl) => ({
@@ -1001,7 +1106,7 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                               ),
                             }))
                           }
-                          className="w-full px-2 py-1 rounded-lg border border-[#D1D5DB]"
+                          className="w-full px-2 py-1 rounded-lg border border-[#D0CCC0] disabled:opacity-50"
                         >
                           <option value="Left">Left</option>
                           <option value="Center">Center</option>
@@ -1018,7 +1123,9 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                           ['underline', 'Gạch chân'],
                           ['wrapText', 'Xuống dòng'],
                         ] as const
-                      ).map(([prop, lbl]) => (
+                      )
+                        .filter(([prop]) => selectedElement.kind === 'Text' || prop === 'bold' || prop === 'italic')
+                        .map(([prop, lbl]) => (
                         <label key={prop} className="flex items-center gap-1.5 cursor-pointer">
                           <input
                             type="checkbox"
@@ -1297,15 +1404,90 @@ export function PrintPage({ onNotify }: PrintPageProps) {
                       rfid: { ...tpl.rfid, onErrorAction: e.target.value as 'None' | 'Pause' | 'ErrorMode' },
                     }))
                   }
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-[#D1D5DB]"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[#D0CCC0]"
                 >
                   <option value="None">None</option>
                   <option value="Pause">Pause</option>
                   <option value="ErrorMode">ErrorMode</option>
                 </select>
               </div>
+              <div>
+                <label className="block text-xs text-[#6B7280] mb-1">Word Offset (0-64)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={64}
+                  value={currentTemplate.rfid.wordOffset}
+                  onChange={(e) =>
+                    updateCurrentTemplate((tpl) => ({
+                      ...tpl,
+                      rfid: { ...tpl.rfid, wordOffset: Math.max(0, Math.min(64, Number(e.target.value) || 0)) },
+                    }))
+                  }
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[#D0CCC0]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#6B7280] mb-1">Access Password</label>
+                <input
+                  type="text"
+                  maxLength={8}
+                  value={currentTemplate.rfid.accessPassword}
+                  onChange={(e) =>
+                    updateCurrentTemplate((tpl) => ({
+                      ...tpl,
+                      rfid: { ...tpl.rfid, accessPassword: e.target.value.toUpperCase() },
+                    }))
+                  }
+                  placeholder="8 ký tự HEX"
+                  className="w-full px-3 py-2 text-sm rounded-xl border border-[#D0CCC0] font-mono uppercase"
+                />
+              </div>
             </div>
+
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={currentTemplate.rfid.lockAfterWrite}
+                onChange={(e) =>
+                  updateCurrentTemplate((tpl) => ({
+                    ...tpl,
+                    rfid: { ...tpl.rfid, lockAfterWrite: e.target.checked },
+                  }))
+                }
+              />
+              <span>Khóa chip sau khi ghi</span>
+            </label>
           </div>
+        </div>
+      )}
+
+      {saveAsModal !== null && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-6 z-50">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveTemplate(true, saveAsModal);
+            }}
+            className="wms-card w-full max-w-[380px] p-5 space-y-3"
+          >
+            <div className="text-sm font-bold text-[#161B26]">Lưu thành mẫu tem mới</div>
+            <input
+              type="text"
+              autoFocus
+              value={saveAsModal}
+              onChange={(e) => setSaveAsModal(e.target.value)}
+              className="wms-input w-full"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setSaveAsModal(null)} className="wms-btn-secondary">
+                Hủy
+              </button>
+              <button type="submit" className="wms-btn-primary">
+                Lưu mẫu
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -1314,13 +1496,25 @@ export function PrintPage({ onNotify }: PrintPageProps) {
           <div className="bg-white rounded-2xl w-full max-w-2xl p-5 flex flex-col gap-3 max-h-[80vh]">
             <div className="flex items-center justify-between">
               <div className="text-sm font-bold">Xem mã ZPL (1 tem mẫu)</div>
-              <button
-                type="button"
-                onClick={() => setZplPreview(null)}
-                className="px-3 py-1 text-xs rounded-lg border border-[#D1D5DB] cursor-pointer"
-              >
-                Đóng
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(zplPreview);
+                    onNotify('Đã sao chép mã ZPL vào clipboard.');
+                  }}
+                  className="px-3 py-1 text-xs rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer"
+                >
+                  Copy ZPL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZplPreview(null)}
+                  className="px-3 py-1 text-xs rounded-lg border border-[#D0CCC0] cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
             </div>
             <textarea
               readOnly

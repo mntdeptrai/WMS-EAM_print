@@ -17,7 +17,11 @@ export interface AccountInfo {
   username: string;
   full_name: string;
   role: string;
+  is_active?: number | boolean;
   active?: boolean;
+  order_count?: number;
+  total_qty?: number;
+  total_revenue?: number;
 }
 
 export interface WmsItem {
@@ -27,8 +31,11 @@ export interface WmsItem {
   barcode?: string;
   unit?: string;
   retail_price?: number;
+  selling_price?: number;
   cost_price?: number;
   stock?: number;
+  total_stock?: number;
+  image_url?: string;
   category?: string;
 }
 
@@ -42,97 +49,235 @@ export interface WmsAsset {
   status?: string;
   warehouse_name?: string;
   bin_code?: string;
+  bin_id?: string;
+}
+
+export interface WmsSupplier {
+  id: string;
+  code?: string;
+  name: string;
+  phone?: string;
+  address?: string;
+}
+
+export interface WmsWarehouse {
+  id: string;
+  code?: string;
+  name: string;
+}
+
+export interface WmsBin {
+  id: string;
+  code: string;
+  name?: string;
+  warehouse_id?: string;
+  rack_id?: string;
+}
+
+export interface InboundReceiptLine {
+  id?: string;
+  item_id?: string;
+  sku?: string;
+  name?: string;
+  item_name?: string;
+  bin_id?: string;
+  bin_code?: string;
+  qty?: number;
+  quantity?: number;
+  unit?: string;
+  unit_price?: number;
+  epc?: string;
+  rfid_epc?: string;
+  epcs?: string[];
+  epcs_json?: string;
 }
 
 export interface InboundReceipt {
   id: string;
   code?: string;
   receipt_code?: string;
+  supplier_id?: string;
   supplier_name?: string;
+  warehouse_id?: string;
   warehouse_name?: string;
+  notes?: string;
   status?: string;
+  total_items?: number;
   total_qty?: number;
   total_amount?: number;
   created_at?: string;
-  lines?: Array<{
-    sku?: string;
-    name?: string;
-    item_name?: string;
-    qty?: number;
-    quantity?: number;
-    unit?: string;
-    unit_price?: number;
-    epc?: string;
-    rfid_epc?: string;
-  }>;
+  lines?: InboundReceiptLine[];
+}
+
+export interface GoodsDeliveryItem {
+  id?: string;
+  item_id?: string;
+  sku?: string;
+  name?: string;
+  item_name?: string;
+  unit?: string;
+  quantity?: number;
+  dispatched_qty?: number;
+  scanned_qty?: number;
+  epcs?: string[];
+  epcs_json?: string;
 }
 
 export interface GoodsDelivery {
   id: string;
   code?: string;
   gdn_code?: string;
+  customer_id?: string;
+  customer?: string;
   destination?: string;
+  reason?: string;
+  delivery_mode?: 'COUNT' | 'VERIFY' | string;
   warehouse_name?: string;
   status?: string;
   total_qty?: number;
+  dispatched_qty?: number;
   created_at?: string;
+  items?: GoodsDeliveryItem[];
+  lines?: GoodsDeliveryItem[];
 }
 
 export interface StocktakeSession {
   id: string;
   code?: string;
+  bin_code?: string;
   warehouse_name?: string;
   status?: string;
+  expected_stock?: number;
+  total_scanned?: number;
   expected_qty?: number;
   counted_qty?: number;
+  matched?: number;
+  missing?: number;
+  misplaced?: number;
+  unknown?: number;
   created_at?: string;
+}
+
+export interface StocktakeItemRecord {
+  epc: string;
+  sku?: string;
+  name?: string;
+  recorded_bin?: string;
+  status?: string;
+}
+
+export interface StocktakeDetail extends StocktakeSession {
+  items?: StocktakeItemRecord[];
 }
 
 export interface WmsCustomer {
   id: string;
+  code?: string;
   name: string;
   phone?: string;
   email?: string;
   address?: string;
-  points?: number;
+  notes?: string;
 }
 
 export interface WmsCoupon {
   id: string;
   code: string;
   name?: string;
-  discount_type?: string;
+  discount_type?: 'PERCENT' | 'FIXED' | string;
   discount_value?: number;
   min_order_amount?: number;
+  max_discount_amount?: number;
+  usage_limit?: number;
+  used_count?: number;
+  expires_at?: string | null;
+  is_active?: number | boolean;
   active?: boolean;
+  apply_scope?: 'ALL' | 'ITEMS' | 'RECEIPTS' | string;
+  receipt_item_scope?: 'ALL' | 'SELECTED' | string;
+  target_skus?: string[];
+  target_receipts?: string[];
+  customer_scope?: 'ALL' | 'CUSTOMERS' | string;
+  target_customers?: string[];
+}
+
+export interface SalesOrderItem {
+  item_id?: string;
+  sku?: string;
+  name?: string;
+  quantity?: number;
+  unit_price?: number;
+  epcs?: string[];
 }
 
 export interface SalesOrder {
   id: string;
   code?: string;
+  customer_id?: string;
   customer_name?: string;
+  account_id?: string;
+  salesperson_name?: string;
   staff_name?: string;
+  coupon_code?: string;
   subtotal?: number;
   discount?: number;
+  discount_amount?: number;
   vat?: number;
+  vat_percent?: number;
   total?: number;
+  total_amount?: number;
   payment_method?: string;
   created_at?: string;
+  items?: SalesOrderItem[];
+}
+
+export interface SalesReturnRecord {
+  id: string;
+  code?: string;
+  reason?: string;
+  salesperson_name?: string;
+  total_amount?: number;
+  created_at?: string;
+  items?: SalesOrderItem[];
 }
 
 export interface InventoryBalance {
+  item_id?: string;
   sku?: string;
+  name?: string;
   item_name?: string;
+  unit?: string;
   warehouse_name?: string;
+  bin_code?: string;
+  book_qty?: number;
+  actual_qty?: number;
   qty?: number;
   quantity?: number;
-  unit?: string;
+  retail_price?: number;
+}
+
+export interface InventoryTrendPoint {
+  label: string;
+  date?: string;
+  total?: number;
+  book_qty?: number;
+  actual_qty?: number;
+  value?: number;
 }
 
 export interface AppConfig {
   apiUrl: string;
   vatPercent: number;
   storeName: string;
+  bankBin: string;
+  bankShortName: string;
+  bankAccountNo: string;
+  bankAccountName: string;
+  salesChannel: 'NONE' | 'KIOTVIET' | 'NHANH' | 'HARAVAN' | 'SAPO';
+  channelDomain: string;
+  channelClientId: string;
+  channelSecret: string;
+  channelBranch: string;
 }
 
 export type LabelElementKind = 'Text' | 'Barcode' | 'QrCode' | 'Image' | 'Rect' | 'Line';

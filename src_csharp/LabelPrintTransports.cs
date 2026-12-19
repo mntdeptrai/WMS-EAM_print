@@ -410,6 +410,26 @@ namespace WmsNative
             return open;
         }
 
+        private static bool TryConnectSinglePort(string host, int port, int timeoutMs)
+        {
+            using (var client = new TcpClient())
+            {
+                try
+                {
+                    var ar = client.BeginConnect(host, port, null, null);
+                    if (ar.AsyncWaitHandle.WaitOne(timeoutMs) && client.Connected)
+                    {
+                        client.EndConnect(ar);
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return false;
+        }
+
         public static int ResolvePrintPort(string rawHost, out string cleanHost)
         {
             int explicitPort;
@@ -427,7 +447,14 @@ namespace WmsNative
                 }
             }
 
-            var open = ScanOpenPorts(cleanHost, CandidatePrintPorts, 1500);
+            if (TryConnectSinglePort(cleanHost, 9100, 1800))
+            {
+                lock (DetectedPortCache) { DetectedPortCache[cleanHost] = 9100; }
+                return 9100;
+            }
+
+            var fallbackPorts = new int[] { 9101, 4000, 6101, 9000 };
+            var open = ScanOpenPorts(cleanHost, fallbackPorts, 1500);
             if (open.Count > 0)
             {
                 lock (DetectedPortCache) { DetectedPortCache[cleanHost] = open[0]; }
@@ -568,41 +595,44 @@ namespace WmsNative
                     throw new InvalidOperationException("Vui lòng nhập địa chỉ IP máy in.");
 
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var openPorts = explicitPort > 0
-                    ? ScanOpenPorts(host, new int[] { explicitPort }, 2500)
-                    : ScanOpenPorts(host, CandidateAllPorts, 2500);
+                var openPorts = new List<int>();
+                if (explicitPort > 0)
+                {
+                    if (TryConnectSinglePort(host, explicitPort, 2500)) openPorts.Add(explicitPort);
+                }
+                else if (TryConnectSinglePort(host, 9100, 2500))
+                {
+                    openPorts.Add(9100);
+                }
+                else
+                {
+                    openPorts = ScanOpenPorts(host, new int[] { 9101, 9000, 9200, 7000, 4000, 6101 }, 2000);
+                }
                 sw.Stop();
 
                 if (openPorts.Count == 0)
                 {
                     lock (DetectedPortCache) { DetectedPortCache.Remove(host); }
-                    throw new TimeoutException("Không tìm thấy cổng máy in mở nào trên IP " + host + " (đã tự dò 9100/9101/9000/9200/7000/4000/6101).");
+                    throw new TimeoutException("Không tìm thấy cổng máy in mở nào trên IP " + host + " (đã thử cổng 9100 và các cổng phụ).");
                 }
 
                 int chosenPort = openPorts[0];
-                for (int i = 0; i < CandidatePrintPorts.Length; i++)
-                {
-                    if (openPorts.Contains(CandidatePrintPorts[i]))
-                    {
-                        chosenPort = CandidatePrintPorts[i];
-                        break;
-                    }
-                }
                 lock (DetectedPortCache) { DetectedPortCache[host] = chosenPort; }
                 settings.TcpPort = chosenPort;
 
-                var portStrs = new List<string>();
-                for (int i = 0; i < openPorts.Count; i++) portStrs.Add(openPorts[i].ToString(CultureInfo.InvariantCulture));
-
+                string lang = ((settings.CommandLanguage ?? "ZPL").Trim()).ToUpperInvariant();
                 string modelInfo = "";
-                string hi = QueryTcpCommand(host, chosenPort, "~HI\r\n", 500);
-                if (!string.IsNullOrEmpty(hi))
+                if (lang == "ZPL")
                 {
-                    string raw = hi.Trim('\x02', '\x03', '\r', '\n', ' ');
-                    if (!string.IsNullOrEmpty(raw)) modelInfo = " | " + raw;
+                    string hi = QueryTcpCommand(host, chosenPort, "~HI\r\n", 500);
+                    if (!string.IsNullOrEmpty(hi))
+                    {
+                        string raw = hi.Trim('\x02', '\x03', '\r', '\n', ' ');
+                        if (!string.IsNullOrEmpty(raw)) modelInfo = " | " + raw;
+                    }
                 }
 
-                return "Kết nối thành công " + host + " (tự dò cổng in: " + chosenPort + " | cổng mở: " + string.Join(", ", portStrs.ToArray()) + " | " + sw.ElapsedMilliseconds + " ms)" + modelInfo;
+                return "Kết nối thành công " + host + ":" + chosenPort + " (" + lang + " | " + sw.ElapsedMilliseconds + " ms)" + modelInfo;
             }
             else
             {

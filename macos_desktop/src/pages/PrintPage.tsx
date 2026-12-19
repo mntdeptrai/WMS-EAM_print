@@ -415,7 +415,10 @@ export function PrintPage({ onNotify }: PrintPageProps) {
     setConnStatus('Đang kết nối...');
     try {
       if (settings.mode === 'TcpZpl') {
-        const msg = await invoke<string>('test_tcp_printer', { host: settings.tcpHost });
+        const msg = await invoke<string>('test_tcp_printer', {
+          host: settings.tcpHost,
+          commandLanguage: settings.commandLanguage || 'ZPL',
+        });
         setConnOk(true);
         setConnStatus(msg);
         onNotify(msg);

@@ -453,30 +453,38 @@ fn resolve_print_port(raw_host: &str) -> Result<(String, u16), String> {
 }
 
 #[tauri::command]
-fn test_tcp_printer(host: String) -> Result<String, String> {
+fn test_tcp_printer(host: String, command_language: Option<String>) -> Result<String, String> {
     let (clean_host, port) = resolve_print_port(&host)?;
-    let addr = try_connect_addr(&clean_host, port, 2000)
+    let addr = try_connect_addr(&clean_host, port, 2500)
         .ok_or_else(|| format!("Không thể kết nối tới {clean_host}:{port}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(2000))
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(2500))
         .map_err(|e| format!("Lỗi kết nối TCP: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
-    let _ = stream.write_all(b"~HI\r\n");
-    let _ = stream.flush();
-    let mut buf = [0u8; 256];
-    let info = match stream.read(&mut buf) {
-        Ok(n) if n > 0 => {
-            let s = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-            if s.is_empty() {
-                String::new()
-            } else {
-                format!(" | Phản hồi: {s}")
+    let lang = command_language
+        .unwrap_or_else(|| "ZPL".to_string())
+        .trim()
+        .to_uppercase();
+    let info = if lang == "ZPL" {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+        let _ = stream.write_all(b"~HI\r\n");
+        let _ = stream.flush();
+        let mut buf = [0u8; 256];
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                let s = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+                if s.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | Phản hồi: {s}")
+                }
             }
+            _ => String::new(),
         }
-        _ => String::new(),
+    } else {
+        String::new()
     };
     Ok(format!(
-        "Kết nối thành công tới {clean_host}:{port} (tự dò cổng){info}"
+        "Kết nối thành công tới {clean_host}:{port} ({lang}){info}"
     ))
 }
 

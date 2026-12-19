@@ -329,8 +329,11 @@ export interface LabelTemplate {
   rfid: RfidEncodeConfig;
 }
 
+export type PrinterCommandLanguage = 'ZPL' | 'PPL' | 'EZPL' | 'TSPL';
+
 export interface PrintTransportSettings {
   mode: 'TcpZpl' | 'CupsRawZpl';
+  commandLanguage: PrinterCommandLanguage;
   printerName: string;
   tcpHost: string;
   dpi: number;

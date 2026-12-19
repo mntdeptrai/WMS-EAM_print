@@ -81,6 +81,7 @@ namespace WmsNative
         private Button _btnBrowseImg;
 
         private ComboBox _cbPrintMode;
+        private ComboBox _cbPrinterLang;
         private Panel _rowWinPrinter;
         private ComboBox _cbWinPrinter;
         private Panel _rowTcpPrinter;
@@ -712,7 +713,7 @@ namespace WmsNative
 
             var prnCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(22, 18, 22, 18), Margin = new Padding(0, 0, 12, 0) };
             var prnScroll = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Surface };
-            var prnInner = new BufferedPanel { Dock = DockStyle.Top, Height = 460, BackColor = Theme.Surface };
+            var prnInner = new BufferedPanel { Dock = DockStyle.Top, Height = 520, BackColor = Theme.Surface };
             int y = 0;
 
             var lblPrnTitle = new Label { Text = "Kết nối máy in", UseMnemonic = false, Font = Theme.Heading, ForeColor = Theme.Ink, Location = new Point(0, y), AutoSize = true };
@@ -721,8 +722,22 @@ namespace WmsNative
             var lblMode = new Label { Text = "Chế độ máy in:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y), AutoSize = true };
             y += 20;
             _cbPrintMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(0, y), Width = 380, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            _cbPrintMode.Items.AddRange(new object[] { "Windows Driver", "ZPL USB", "ZPL Mạng" });
+            _cbPrintMode.Items.AddRange(new object[] { "Windows Driver", "In RAW USB", "In Mạng TCP" });
             _cbPrintMode.SelectedIndexChanged += delegate { OnPrintModeChanged(); };
+            y += 36;
+
+            var lblLang = new Label { Text = "Dòng máy in / Ngôn ngữ lệnh:", Font = Theme.Caption, ForeColor = Theme.Muted, Location = new Point(0, y), AutoSize = true };
+            y += 20;
+            _cbPrinterLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = Theme.Body, Location = new Point(0, y), Width = 380, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            _cbPrinterLang.Items.AddRange(new object[]
+            {
+                "Zebra / ZPL (ZT411, ZD, RFID)",
+                "POSTEK / PPL (T300s, GX3r, ZR)",
+                "Godex / EZPL (GX420i Pro, G500)",
+                "TSC / Xprinter / TSPL"
+            });
+            _cbPrinterLang.SelectedIndex = 0;
+            _cbPrinterLang.SelectedIndexChanged += delegate { SavePrinterSettings(); };
             y += 36;
 
             _rowWinPrinter = new Panel { Location = new Point(0, y), Width = 380, Height = 56, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
@@ -779,11 +794,12 @@ namespace WmsNative
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            prnInner.Controls.AddRange(new Control[] { lblPrnTitle, lblMode, _cbPrintMode, _rowWinPrinter, _rowTcpPrinter, lblDpi, _cbDpi, lblOffY, _numOffsetY, lblDark, _numDarkness, lblSpeed, _numPrintSpeed, btnRow, _lblConnStatus });
+            prnInner.Controls.AddRange(new Control[] { lblPrnTitle, lblMode, _cbPrintMode, lblLang, _cbPrinterLang, _rowWinPrinter, _rowTcpPrinter, lblDpi, _cbDpi, lblOffY, _numOffsetY, lblDark, _numDarkness, lblSpeed, _numPrintSpeed, btnRow, _lblConnStatus });
             prnInner.SizeChanged += delegate
             {
                 int w = Math.Max(260, prnInner.ClientSize.Width - 6);
                 _cbPrintMode.Width = w;
+                _cbPrinterLang.Width = w;
                 _rowWinPrinter.Width = w;
                 _rowTcpPrinter.Width = w;
                 btnRow.Width = w;
@@ -880,6 +896,12 @@ namespace WmsNative
                 if (string.Equals(_settings.Mode, "WindowsRawZpl", StringComparison.OrdinalIgnoreCase)) _cbPrintMode.SelectedIndex = 1;
                 else if (string.Equals(_settings.Mode, "TcpZpl", StringComparison.OrdinalIgnoreCase)) _cbPrintMode.SelectedIndex = 2;
                 else _cbPrintMode.SelectedIndex = 0;
+
+                string savedLang = (_settings.CommandLanguage ?? "ZPL").Trim().ToUpperInvariant();
+                if (savedLang == "PPL") _cbPrinterLang.SelectedIndex = 1;
+                else if (savedLang == "EZPL") _cbPrinterLang.SelectedIndex = 2;
+                else if (savedLang == "TSPL") _cbPrinterLang.SelectedIndex = 3;
+                else _cbPrinterLang.SelectedIndex = 0;
 
                 _txtTcpHost.Text = string.IsNullOrEmpty(_settings.TcpHost) ? "192.168.1.100" : _settings.TcpHost;
                 _cbDpi.SelectedItem = _settings.Dpi.ToString(CultureInfo.InvariantCulture);
@@ -1704,8 +1726,10 @@ namespace WmsNative
         {
             if (_updatingUi) return;
             bool isTcp = _cbPrintMode.SelectedIndex == 2;
+            bool isDriver = _cbPrintMode.SelectedIndex == 0;
             _rowWinPrinter.Visible = !isTcp;
             _rowTcpPrinter.Visible = isTcp;
+            _cbPrinterLang.Enabled = !isDriver;
             SavePrinterSettings();
             UpdatePrinterSummary();
         }
@@ -1731,9 +1755,10 @@ namespace WmsNative
         private void UpdatePrinterSummary()
         {
             var cfg = BuildCurrentSettings();
+            string langTag = cfg.Mode == "WindowsDriver" ? "Driver" : (cfg.CommandLanguage ?? "ZPL");
             string target = cfg.Mode == "TcpZpl"
-                ? ("Mạng TCP: " + cfg.TcpHost)
-                : ((cfg.Mode == "WindowsRawZpl" ? "ZPL USB: " : "Windows: ") + (string.IsNullOrEmpty(cfg.PrinterName) ? "chưa chọn" : cfg.PrinterName));
+                ? ("Mạng TCP (" + langTag + "): " + cfg.TcpHost)
+                : ((cfg.Mode == "WindowsRawZpl" ? "RAW USB (" + langTag + "): " : "Windows: ") + (string.IsNullOrEmpty(cfg.PrinterName) ? "chưa chọn" : cfg.PrinterName));
             string rfidText = (_currentTemplate != null && _currentTemplate.Rfid != null && _currentTemplate.Rfid.Enabled)
                 ? ("RFID: Bật - " + _currentTemplate.Rfid.MemoryBank)
                 : "RFID: Tắt";
@@ -1746,12 +1771,21 @@ namespace WmsNative
             if (_cbPrintMode.SelectedIndex == 1) mode = "WindowsRawZpl";
             else if (_cbPrintMode.SelectedIndex == 2) mode = "TcpZpl";
 
+            string lang = "ZPL";
+            if (_cbPrinterLang != null)
+            {
+                if (_cbPrinterLang.SelectedIndex == 1) lang = "PPL";
+                else if (_cbPrinterLang.SelectedIndex == 2) lang = "EZPL";
+                else if (_cbPrinterLang.SelectedIndex == 3) lang = "TSPL";
+            }
+
             int dpi = 203;
             if (_cbDpi.SelectedItem != null) int.TryParse(_cbDpi.SelectedItem.ToString(), out dpi);
 
             return new PrintTransportSettings
             {
                 Mode = mode,
+                CommandLanguage = lang,
                 PrinterName = _cbWinPrinter.SelectedItem != null ? _cbWinPrinter.SelectedItem.ToString() : "",
                 TcpHost = (_txtTcpHost.Text ?? "").Trim(),
                 TcpPort = 0,

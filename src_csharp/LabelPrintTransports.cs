@@ -85,6 +85,195 @@ namespace WmsNative
         }
     }
 
+    public static class PrinterCommandBuilder
+    {
+        public static byte[] BuildBatchBytes(LabelTemplate template, List<PrintJobItem> items, PrintTransportSettings settings)
+        {
+            string lang = ((settings != null ? settings.CommandLanguage : null) ?? "ZPL").Trim().ToUpperInvariant();
+            int dpi = settings != null && settings.Dpi > 0 ? settings.Dpi : 300;
+            double offsetMm = settings != null ? settings.VerticalOffsetMm : 0.0;
+            int darkness = settings != null ? settings.Darkness : 15;
+            int speed = settings != null ? settings.PrintSpeed : 4;
+
+            if (lang == "PPL")
+            {
+                return BuildPostekPplBatch(template, items, dpi, offsetMm, darkness, speed);
+            }
+            if (lang == "EZPL")
+            {
+                return BuildGodexEzplBatch(template, items, dpi, offsetMm, darkness, speed);
+            }
+            if (lang == "TSPL")
+            {
+                return BuildTsplBatch(template, items, dpi, offsetMm, darkness, speed);
+            }
+
+            string zpl = ZplCommandBuilder.BuildBatchZpl(template, items, dpi, offsetMm, darkness, speed);
+            return Encoding.ASCII.GetBytes(zpl);
+        }
+
+        private static byte[] BitmapToMonoBytes(Bitmap bmp, bool zeroIsBlack, out int bytesPerRow, out int height)
+        {
+            int width = bmp.Width;
+            height = bmp.Height;
+            bytesPerRow = (width + 7) / 8;
+            byte[] data = new byte[bytesPerRow * height];
+            if (zeroIsBlack)
+            {
+                for (int i = 0; i < data.Length; i++) data[i] = 0xFF;
+            }
+
+            var rect = new Rectangle(0, 0, width, height);
+            BitmapData bd = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = bd.Stride;
+                int absStride = Math.Abs(stride);
+                byte[] pixels = new byte[absStride * height];
+                Marshal.Copy(bd.Scan0, pixels, 0, pixels.Length);
+                for (int y = 0; y < height; y++)
+                {
+                    int rowOffset = y * absStride;
+                    int outRow = y * bytesPerRow;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int p = rowOffset + x * 4;
+                        int b = pixels[p];
+                        int g = pixels[p + 1];
+                        int r = pixels[p + 2];
+                        int a = pixels[p + 3];
+                        int lum = (r * 30 + g * 59 + b * 11) / 100;
+                        bool isBlack = a >= 128 && lum < 170;
+                        if (isBlack)
+                        {
+                            byte mask = (byte)(0x80 >> (x & 7));
+                            if (zeroIsBlack)
+                            {
+                                data[outRow + (x >> 3)] = (byte)(data[outRow + (x >> 3)] & ~mask);
+                            }
+                            else
+                            {
+                                data[outRow + (x >> 3)] = (byte)(data[outRow + (x >> 3)] | mask);
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                bmp.UnlockBits(bd);
+            }
+            return data;
+        }
+
+        private static void WriteAscii(MemoryStream ms, string text)
+        {
+            byte[] b = Encoding.ASCII.GetBytes(text);
+            ms.Write(b, 0, b.Length);
+        }
+
+        private static byte[] BuildPostekPplBatch(LabelTemplate template, List<PrintJobItem> items, int dpi, double offsetMm, int darkness, int speed)
+        {
+            int widthDots = Math.Max(16, (int)Math.Round(LabelRenderer.MmToPx(template.WidthMm, dpi)));
+            int heightDots = Math.Max(16, (int)Math.Round(LabelRenderer.MmToPx(template.HeightMm, dpi)));
+            int offsetY = Math.Max(0, (int)Math.Round(LabelRenderer.MmToPx(offsetMm, dpi)));
+            int gapDots = Math.Max(8, (int)Math.Round(LabelRenderer.MmToPx(2.0, dpi)));
+            int hVal = Math.Max(1, Math.Min(20, (int)Math.Round(darkness * 20.0 / 30.0)));
+            int sVal = Math.Max(1, Math.Min(8, speed));
+
+            using (var ms = new MemoryStream())
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    int copies = item.Copies < 1 ? 1 : item.Copies;
+                    using (var bmp = LabelRenderer.RenderToBitmap(template, item.Record, item.SourceIndex, dpi, false))
+                    {
+                        int bpr, h;
+                        byte[] mono = BitmapToMonoBytes(bmp, true, out bpr, out h);
+                        WriteAscii(ms, "I8,1,001\r\n");
+                        WriteAscii(ms, "N\r\n");
+                        WriteAscii(ms, "ZT\r\n");
+                        WriteAscii(ms, "q" + widthDots.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "Q" + heightDots.ToString(CultureInfo.InvariantCulture) + "," + gapDots.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "H" + hVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "S" + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "GW0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture));
+                        ms.Write(mono, 0, mono.Length);
+                        WriteAscii(ms, "\r\nW" + copies.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                    }
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static byte[] BuildGodexEzplBatch(LabelTemplate template, List<PrintJobItem> items, int dpi, double offsetMm, int darkness, int speed)
+        {
+            int wMm = Math.Max(15, (int)Math.Round(template.WidthMm));
+            int hMm = Math.Max(10, (int)Math.Round(template.HeightMm));
+            int offsetY = Math.Max(0, (int)Math.Round(LabelRenderer.MmToPx(offsetMm, dpi)));
+            int hVal = Math.Max(1, Math.Min(19, (int)Math.Round(darkness * 19.0 / 30.0)));
+            int sVal = Math.Max(2, Math.Min(8, speed));
+
+            using (var ms = new MemoryStream())
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    int copies = item.Copies < 1 ? 1 : item.Copies;
+                    using (var bmp = LabelRenderer.RenderToBitmap(template, item.Record, item.SourceIndex, dpi, false))
+                    {
+                        int bpr, h;
+                        byte[] mono = BitmapToMonoBytes(bmp, false, out bpr, out h);
+                        WriteAscii(ms, "^Q" + hMm.ToString(CultureInfo.InvariantCulture) + ",3\r\n");
+                        WriteAscii(ms, "^W" + wMm.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "^H" + hVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "^S" + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "^P" + copies.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "^L\r\n");
+                        WriteAscii(ms, "Q0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        ms.Write(mono, 0, mono.Length);
+                        WriteAscii(ms, "\r\nE\r\n");
+                    }
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static byte[] BuildTsplBatch(LabelTemplate template, List<PrintJobItem> items, int dpi, double offsetMm, int darkness, int speed)
+        {
+            string wMm = template.WidthMm.ToString("0.#", CultureInfo.InvariantCulture);
+            string hMm = template.HeightMm.ToString("0.#", CultureInfo.InvariantCulture);
+            int offsetY = Math.Max(0, (int)Math.Round(LabelRenderer.MmToPx(offsetMm, dpi)));
+            int dVal = Math.Max(1, Math.Min(15, (int)Math.Round(darkness * 15.0 / 30.0)));
+            int sVal = Math.Max(1, Math.Min(14, speed));
+
+            using (var ms = new MemoryStream())
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    int copies = item.Copies < 1 ? 1 : item.Copies;
+                    using (var bmp = LabelRenderer.RenderToBitmap(template, item.Record, item.SourceIndex, dpi, false))
+                    {
+                        int bpr, h;
+                        byte[] mono = BitmapToMonoBytes(bmp, true, out bpr, out h);
+                        WriteAscii(ms, "SIZE " + wMm + " mm," + hMm + " mm\r\n");
+                        WriteAscii(ms, "GAP 2 mm,0 mm\r\n");
+                        WriteAscii(ms, "DENSITY " + dVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "SPEED " + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        WriteAscii(ms, "DIRECTION 1\r\n");
+                        WriteAscii(ms, "CLS\r\n");
+                        WriteAscii(ms, "BITMAP 0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture) + ",0,");
+                        ms.Write(mono, 0, mono.Length);
+                        WriteAscii(ms, "\r\nPRINT " + copies.ToString(CultureInfo.InvariantCulture) + ",1\r\n");
+                    }
+                }
+                return ms.ToArray();
+            }
+        }
+    }
+
     public static class PrintTransportService
     {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -257,17 +446,15 @@ namespace WmsNative
             if (string.Equals(mode, "WindowsRawZpl", StringComparison.OrdinalIgnoreCase))
             {
                 if (string.IsNullOrEmpty((settings.PrinterName ?? "").Trim()))
-                    throw new InvalidOperationException("Vui lòng chọn máy in ZPL trong danh sách máy in Windows.");
-                string zpl = ZplCommandBuilder.BuildBatchZpl(template, items, settings.Dpi, settings.VerticalOffsetMm, settings.Darkness, settings.PrintSpeed);
-                byte[] bytes = Encoding.ASCII.GetBytes(zpl);
-                SendRawToWindowsPrinter(settings.PrinterName.Trim(), bytes, "WMS Label ZPL");
+                    throw new InvalidOperationException("Vui lòng chọn máy in trong danh sách máy in Windows.");
+                byte[] bytes = PrinterCommandBuilder.BuildBatchBytes(template, items, settings);
+                SendRawToWindowsPrinter(settings.PrinterName.Trim(), bytes, "WMS Label RAW");
             }
             else if (string.Equals(mode, "TcpZpl", StringComparison.OrdinalIgnoreCase))
             {
                 string host;
                 int port = ResolvePrintPort(settings.TcpHost, out host);
-                string zpl = ZplCommandBuilder.BuildBatchZpl(template, items, settings.Dpi, settings.VerticalOffsetMm, settings.Darkness, settings.PrintSpeed);
-                byte[] bytes = Encoding.ASCII.GetBytes(zpl);
+                byte[] bytes = PrinterCommandBuilder.BuildBatchBytes(template, items, settings);
                 try
                 {
                     SendRawToTcp(host, port, bytes);

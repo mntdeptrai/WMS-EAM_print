@@ -122,6 +122,7 @@ namespace WmsNative
     public class PrintTransportSettings
     {
         public string Mode { get; set; }
+        public string CommandLanguage { get; set; }
         public string PrinterName { get; set; }
         public string TcpHost { get; set; }
         public int TcpPort { get; set; }
@@ -134,6 +135,7 @@ namespace WmsNative
         public PrintTransportSettings()
         {
             Mode = "WindowsDriver";
+            CommandLanguage = "ZPL";
             PrinterName = "";
             TcpHost = "192.168.1.100";
             TcpPort = 9100;

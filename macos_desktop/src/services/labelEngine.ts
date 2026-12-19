@@ -113,8 +113,9 @@ export function createBuiltInTemplates(): LabelTemplate[] {
 export function defaultPrintSettings(): PrintTransportSettings {
   return {
     mode: 'TcpZpl',
+    commandLanguage: 'ZPL',
     printerName: '',
-    tcpHost: '192.168.1.78',
+    tcpHost: '192.168.1.100',
     dpi: 300,
     verticalOffsetMm: 0,
     darkness: 15,
@@ -389,6 +390,107 @@ export async function buildBatchZpl(
     }
   }
   return chunks.join('');
+}
+
+function canvasToMonoBytes(canvas: HTMLCanvasElement, zeroIsBlack: boolean): { bytes: Uint8Array; bytesPerRow: number; height: number } {
+  const width = canvas.width;
+  const height = canvas.height;
+  const bytesPerRow = Math.ceil(width / 8);
+  const out = new Uint8Array(bytesPerRow * height);
+  if (zeroIsBlack) out.fill(0xff);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { bytes: out, bytesPerRow, height };
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  for (let y = 0; y < height; y++) {
+    const outRow = y * bytesPerRow;
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      const lum = (rgba[idx] * 30 + rgba[idx + 1] * 59 + rgba[idx + 2] * 11) / 100;
+      const isBlack = rgba[idx + 3] >= 128 && lum < 170;
+      if (isBlack) {
+        const mask = 0x80 >> (x & 7);
+        if (zeroIsBlack) out[outRow + (x >> 3)] &= ~mask;
+        else out[outRow + (x >> 3)] |= mask;
+      }
+    }
+  }
+  return { bytes: out, bytesPerRow, height };
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    merged.set(p, offset);
+    offset += p.length;
+  }
+  return merged;
+}
+
+export async function buildBatchRawBase64(
+  template: LabelTemplate,
+  jobs: Array<{ record: Record<string, string>; copies: number; index: number }>,
+  settings: PrintTransportSettings,
+): Promise<string> {
+  const lang = settings.commandLanguage || 'ZPL';
+  if (lang === 'ZPL') {
+    const zpl = await buildBatchZpl(template, jobs, settings);
+    return uint8ToBase64(new TextEncoder().encode(zpl));
+  }
+
+  const dpi = settings.dpi > 0 ? settings.dpi : 300;
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [];
+  const offsetY = Math.max(0, Math.round((settings.verticalOffsetMm * dpi) / 25.4));
+
+  for (const job of jobs) {
+    const copies = Math.max(1, job.copies);
+    const canvas = await renderTemplateToCanvas(template, job.record, job.index, dpi);
+
+    if (lang === 'PPL') {
+      const widthDots = Math.max(16, Math.round((template.widthMm * dpi) / 25.4));
+      const heightDots = Math.max(16, Math.round((template.heightMm * dpi) / 25.4));
+      const gapDots = Math.max(8, Math.round((2 * dpi) / 25.4));
+      const hVal = Math.max(1, Math.min(20, Math.round((settings.darkness * 20) / 30)));
+      const sVal = Math.max(1, Math.min(8, settings.printSpeed));
+      const mono = canvasToMonoBytes(canvas, true);
+      parts.push(
+        enc.encode(
+          `I8,1,001\r\nN\r\nZT\r\nq${widthDots}\r\nQ${heightDots},${gapDots}\r\nH${hVal}\r\nS${sVal}\r\nGW0,${offsetY},${mono.bytesPerRow},${mono.height}`,
+        ),
+      );
+      parts.push(mono.bytes);
+      parts.push(enc.encode(`\r\nW${copies}\r\n`));
+    } else if (lang === 'EZPL') {
+      const wMm = Math.max(15, Math.round(template.widthMm));
+      const hMm = Math.max(10, Math.round(template.heightMm));
+      const hVal = Math.max(1, Math.min(19, Math.round((settings.darkness * 19) / 30)));
+      const sVal = Math.max(2, Math.min(8, settings.printSpeed));
+      const mono = canvasToMonoBytes(canvas, false);
+      parts.push(
+        enc.encode(
+          `^Q${hMm},3\r\n^W${wMm}\r\n^H${hVal}\r\n^S${sVal}\r\n^P${copies}\r\n^L\r\nQ0,${offsetY},${mono.bytesPerRow},${mono.height}\r\n`,
+        ),
+      );
+      parts.push(mono.bytes);
+      parts.push(enc.encode(`\r\nE\r\n`));
+    } else {
+      const dVal = Math.max(1, Math.min(15, Math.round((settings.darkness * 15) / 30)));
+      const sVal = Math.max(1, Math.min(14, settings.printSpeed));
+      const mono = canvasToMonoBytes(canvas, true);
+      parts.push(
+        enc.encode(
+          `SIZE ${template.widthMm} mm,${template.heightMm} mm\r\nGAP 2 mm,0 mm\r\nDENSITY ${dVal}\r\nSPEED ${sVal}\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,${offsetY},${mono.bytesPerRow},${mono.height},0,`,
+        ),
+      );
+      parts.push(mono.bytes);
+      parts.push(enc.encode(`\r\nPRINT ${copies},1\r\n`));
+    }
+  }
+
+  return uint8ToBase64(concatBytes(parts));
 }
 
 export function serializeTemplateXml(tpl: LabelTemplate): string {

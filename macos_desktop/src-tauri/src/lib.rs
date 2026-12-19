@@ -482,15 +482,27 @@ fn test_tcp_printer(host: String) -> Result<String, String> {
 
 #[tauri::command]
 fn send_zpl_tcp(host: String, zpl: String) -> Result<String, String> {
-    let (clean_host, port) = resolve_print_port(&host)?;
+    send_bytes_tcp(&host, zpl.as_bytes())
+}
+
+#[tauri::command]
+fn send_raw_tcp(host: String, data_base64: String) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|e| format!("Lỗi giải mã dữ liệu in: {e}"))?;
+    send_bytes_tcp(&host, &bytes)
+}
+
+fn send_bytes_tcp(host: &str, bytes: &[u8]) -> Result<String, String> {
+    let (clean_host, port) = resolve_print_port(host)?;
     let addr = try_connect_addr(&clean_host, port, 3000)
         .ok_or_else(|| format!("Không thể kết nối tới {clean_host}:{port}"))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(3000))
         .map_err(|e| format!("Lỗi kết nối TCP: {e}"))?;
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     stream
-        .write_all(zpl.as_bytes())
-        .map_err(|e| format!("Lỗi gửi dữ liệu ZPL: {e}"))?;
+        .write_all(bytes)
+        .map_err(|e| format!("Lỗi gửi dữ liệu in: {e}"))?;
     stream
         .flush()
         .map_err(|e| format!("Lỗi flush socket: {e}"))?;
@@ -515,6 +527,18 @@ fn list_cups_printers() -> Vec<String> {
 
 #[tauri::command]
 fn send_zpl_cups(printer_name: String, zpl: String) -> Result<String, String> {
+    send_bytes_cups(&printer_name, zpl.as_bytes())
+}
+
+#[tauri::command]
+fn send_raw_cups(printer_name: String, data_base64: String) -> Result<String, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|e| format!("Lỗi giải mã dữ liệu in: {e}"))?;
+    send_bytes_cups(&printer_name, &bytes)
+}
+
+fn send_bytes_cups(printer_name: &str, bytes: &[u8]) -> Result<String, String> {
     if printer_name.trim().is_empty() {
         return Err("Vui lòng chọn máy in macOS (CUPS).".into());
     }
@@ -531,8 +555,8 @@ fn send_zpl_cups(printer_name: String, zpl: String) -> Result<String, String> {
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
-            .write_all(zpl.as_bytes())
-            .map_err(|e| format!("Lỗi ghi ZPL vào CUPS: {e}"))?;
+            .write_all(bytes)
+            .map_err(|e| format!("Lỗi ghi dữ liệu vào CUPS: {e}"))?;
     }
     let output = child
         .wait_with_output()
@@ -667,8 +691,10 @@ pub fn run() {
             build_zpl_from_rgba,
             test_tcp_printer,
             send_zpl_tcp,
+            send_raw_tcp,
             list_cups_printers,
             send_zpl_cups,
+            send_raw_cups,
             read_store_file,
             write_store_file,
             resolve_template_text,

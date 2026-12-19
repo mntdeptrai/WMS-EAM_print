@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { LabelCanvas } from '../components/LabelCanvas';
 import { api } from '../services/api';
 import {
+  buildBatchRawBase64,
   buildBatchZpl,
   defaultPrintSettings,
   generateAutoEpc24,
@@ -450,11 +451,11 @@ export function PrintPage({ onNotify }: PrintPageProps) {
     }
     setPrinting(true);
     try {
-      const zpl = await buildBatchZpl(currentTemplate, jobs, settings);
+      const dataBase64 = await buildBatchRawBase64(currentTemplate, jobs, settings);
       const msg =
         settings.mode === 'TcpZpl'
-          ? await invoke<string>('send_zpl_tcp', { host: settings.tcpHost, zpl })
-          : await invoke<string>('send_zpl_cups', { printerName: settings.printerName, zpl });
+          ? await invoke<string>('send_raw_tcp', { host: settings.tcpHost, dataBase64 })
+          : await invoke<string>('send_raw_cups', { printerName: settings.printerName, dataBase64 });
       onNotify(msg);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
@@ -780,8 +781,8 @@ export function PrintPage({ onNotify }: PrintPageProps) {
               <div className="min-w-0 truncate">
                 <div>
                   {settings.mode === 'TcpZpl'
-                    ? `Mạng TCP: ${settings.tcpHost} (tự dò cổng)`
-                    : `macOS CUPS: ${settings.printerName || '(chưa chọn)'}`}
+                    ? `Mạng TCP (${settings.commandLanguage || 'ZPL'}): ${settings.tcpHost}`
+                    : `macOS CUPS (${settings.commandLanguage || 'ZPL'}): ${settings.printerName || '(chưa chọn)'}`}
                 </div>
                 <div className="text-[11px] text-[#6B7280]">
                   {settings.dpi} DPI · Mực: {settings.darkness} · Tốc độ: {settings.printSpeed} ips · RFID:{' '}
@@ -1204,10 +1205,28 @@ export function PrintPage({ onNotify }: PrintPageProps) {
               <select
                 value={settings.mode}
                 onChange={(e) => updateSettings({ mode: e.target.value as 'TcpZpl' | 'CupsRawZpl' })}
-                className="w-full px-3 py-2 text-sm rounded-xl border border-[#D1D5DB]"
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[#D0CCC0]"
               >
-                <option value="TcpZpl">ZPL Mạng (TCP/IP — tự dò cổng)</option>
-                <option value="CupsRawZpl">ZPL USB / macOS CUPS (RAW)</option>
+                <option value="TcpZpl">In Mạng TCP/IP (tự dò cổng)</option>
+                <option value="CupsRawZpl">In USB / macOS CUPS (RAW)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs text-[#6B7280] mb-1">Dòng máy in / Ngôn ngữ lệnh</label>
+              <select
+                value={settings.commandLanguage || 'ZPL'}
+                onChange={(e) =>
+                  updateSettings({
+                    commandLanguage: e.target.value as PrintTransportSettings['commandLanguage'],
+                  })
+                }
+                className="w-full px-3 py-2 text-sm rounded-xl border border-[#D0CCC0]"
+              >
+                <option value="ZPL">Zebra / ZPL (ZT411, ZD, RFID)</option>
+                <option value="PPL">POSTEK / PPL (T300s, GX3r, ZR)</option>
+                <option value="EZPL">Godex / EZPL (GX420i Pro, G500)</option>
+                <option value="TSPL">TSC / Xprinter / TSPL</option>
               </select>
             </div>
 

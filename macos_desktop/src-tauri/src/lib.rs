@@ -658,6 +658,58 @@ fn resolve_template_text(template: String, record: HashMap<String, String>, inde
     out
 }
 
+#[derive(Serialize)]
+struct MachineInfo {
+    hardware_uuid: String,
+    machine_name: String,
+    os_info: String,
+    cpu_count: usize,
+}
+
+#[tauri::command]
+fn get_machine_info() -> MachineInfo {
+    let mut hardware_uuid = String::new();
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if line.contains("IOPlatformUUID") {
+                    if let Some(eq) = line.split('=').nth(1) {
+                        let cleaned = eq.trim().trim_matches('"').trim().to_uppercase();
+                        if !cleaned.is_empty() {
+                            hardware_uuid = cleaned;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let machine_name = Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "MAC-DESKTOP".to_string());
+    if hardware_uuid.is_empty() {
+        hardware_uuid = machine_name.to_uppercase();
+    }
+    let os_info = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    let cpu_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    MachineInfo {
+        hardware_uuid,
+        machine_name,
+        os_info,
+        cpu_count,
+    }
+}
+
 #[tauri::command]
 fn rfid_list_ports() -> Vec<SerialPortInfo> {
     rfid_serial::enumerate_serial_ports()
@@ -706,6 +758,7 @@ pub fn run() {
             read_store_file,
             write_store_file,
             resolve_template_text,
+            get_machine_info,
             rfid_list_ports,
             rfid_get_status,
             rfid_apply_config,

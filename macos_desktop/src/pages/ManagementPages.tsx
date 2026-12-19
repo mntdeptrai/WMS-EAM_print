@@ -21,6 +21,14 @@ import {
   saveAppConfig,
 } from '../services/api';
 import {
+  deactivateOnline,
+  getCurrentCertificate,
+  getMachineId,
+  getMaskedLicenseKey,
+  isOfflineGraceMode,
+  reverifyOnline,
+} from '../services/license';
+import {
   applyRfidConfig,
   getRfidStatus,
   listRfidPorts,
@@ -2070,19 +2078,53 @@ export function SalesReportPage({ onNotify }: PageProps) {
   );
 }
 
-export function ConfigPage({ onNotify }: PageProps) {
+interface ConfigPageProps extends PageProps {
+  onLicenseCleared?: (reason: string) => void;
+}
+
+export function ConfigPage({ onNotify, onLicenseCleared }: ConfigPageProps) {
   const [tab, setTab] = useState<'device' | 'channel' | 'vietqr' | 'server'>('device');
   const [cfg, setCfg] = useState<AppConfig>(() => loadAppConfig());
   const [testing, setTesting] = useState(false);
   const [ports, setPorts] = useState<SerialPortInfo[]>([]);
   const [rfidStatus, setRfidStatus] = useState<RfidStatus | null>(null);
   const [recentTags, setRecentTags] = useState<Array<{ epc: string; rssi: number; source: string }>>([]);
+  const [machineId, setMachineId] = useState('');
+  const [licBusy, setLicBusy] = useState(false);
+  const [, setLicTick] = useState(0);
 
   const refreshPorts = useCallback(async () => {
-    const [p, st] = await Promise.all([listRfidPorts(), getRfidStatus()]);
+    const [p, st, mid] = await Promise.all([listRfidPorts(), getRfidStatus(), getMachineId()]);
     setPorts(p);
     if (st) setRfidStatus(st);
+    setMachineId(mid);
   }, []);
+
+  async function handleReverifyLicense() {
+    setLicBusy(true);
+    try {
+      const res = await reverifyOnline();
+      setLicTick((n) => n + 1);
+      onNotify(res.message, !res.ok);
+      if (res.revoked) {
+        onLicenseCleared?.(res.message);
+      }
+    } finally {
+      setLicBusy(false);
+    }
+  }
+
+  async function handleDeactivateLicense() {
+    if (!window.confirm('Hủy kích hoạt bản quyền trên máy Mac này và giải phóng slot?')) return;
+    setLicBusy(true);
+    try {
+      const res = await deactivateOnline();
+      onNotify(res.message);
+      onLicenseCleared?.('Bản quyền trên máy đã được hủy. Vui lòng kích hoạt lại.');
+    } finally {
+      setLicBusy(false);
+    }
+  }
 
   useEffect(() => {
     void refreshPorts();
@@ -2483,6 +2525,48 @@ export function ConfigPage({ onNotify }: PageProps) {
                       Đặt thẻ RFID lên bàn đọc để kiểm tra tín hiệu.
                     </div>
                   )}
+                </div>
+              </div>
+
+              <div className="border-t border-[#E5E2D9] pt-3 space-y-2.5">
+                <div className="text-[14px] font-bold text-[#161B26]">Bản quyền ứng dụng</div>
+                {(() => {
+                  const cert = getCurrentCertificate();
+                  return (
+                    <div className="text-[12.5px] text-[#444D5E] space-y-1 bg-[#FAF9F5] border border-[#E5E2D9] rounded-[8px] p-3">
+                      <div>
+                        Khách hàng: <strong>{cert?.customerName || '—'}</strong> · Key:{' '}
+                        <span className="font-mono">{getMaskedLicenseKey(cert)}</span>
+                      </div>
+                      <div>
+                        Mã máy: <span className="font-mono font-semibold">{machineId || '—'}</span>
+                      </div>
+                      <div>
+                        Hạn dùng: <strong>{cert?.expiresAt || '—'}</strong> ·{' '}
+                        <span className={isOfflineGraceMode() ? 'text-[#A64907]' : 'text-[#15803D]'}>
+                          {isOfflineGraceMode() ? 'Offline tạm thời' : 'Đã xác thực online'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={licBusy}
+                    onClick={() => void handleReverifyLicense()}
+                    className="wms-btn-secondary flex-1 text-[12px]"
+                  >
+                    Xác thực online
+                  </button>
+                  <button
+                    type="button"
+                    disabled={licBusy}
+                    onClick={() => void handleDeactivateLicense()}
+                    className="wms-btn-danger flex-1 text-[12px]"
+                  >
+                    Đổi key / Hủy kích hoạt
+                  </button>
                 </div>
               </div>
             </div>

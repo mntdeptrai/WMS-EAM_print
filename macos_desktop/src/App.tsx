@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { LicenseView } from './components/LicenseView';
 import { LoginView } from './components/LoginView';
 import { Sidebar } from './components/Sidebar';
 import { CatalogPage } from './pages/CatalogPage';
@@ -14,6 +15,7 @@ import { PosPage } from './pages/PosPage';
 import { PrintPage } from './pages/PrintPage';
 import { InboundPage, OutboundPage, StocktakePage } from './pages/WarehousePages';
 import { loadAppConfig } from './services/api';
+import { validateLicenseOnStartup } from './services/license';
 import { applyRfidConfig, stopRfid } from './services/rfid';
 import type { AccountInfo, NavTab } from './types';
 
@@ -23,6 +25,8 @@ interface ToastState {
 }
 
 export function App() {
+  const [licenseState, setLicenseState] = useState<'checking' | 'valid' | 'invalid'>('checking');
+  const [licenseReason, setLicenseReason] = useState('');
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('pos');
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -35,12 +39,49 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
+    void validateLicenseOnStartup().then((res) => {
+      if (!alive) return;
+      if (res.ok) {
+        setLicenseState('valid');
+        setLicenseReason('');
+      } else {
+        setLicenseState('invalid');
+        setLicenseReason(res.reason);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!account) return;
     void applyRfidConfig(loadAppConfig());
     return () => {
       void stopRfid();
     };
   }, [account]);
+
+  if (licenseState === 'checking') {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[#F6F4EE] text-[#444D5E] text-[14px]">
+        Đang kiểm tra bản quyền ứng dụng...
+      </div>
+    );
+  }
+
+  if (licenseState === 'invalid') {
+    return (
+      <LicenseView
+        reason={licenseReason}
+        onActivated={() => {
+          setLicenseState('valid');
+          setLicenseReason('');
+        }}
+      />
+    );
+  }
 
   if (!account) {
     return <LoginView onSuccess={(acc) => setAccount(acc)} />;
@@ -70,7 +111,17 @@ export function App() {
         {activeTab === 'accounts' && <AccountsPage currentAccount={account} onNotify={notify} />}
         {activeTab === 'reports' && <InventoryReportPage onNotify={notify} />}
         {activeTab === 'sales_reports' && <SalesReportPage onNotify={notify} />}
-        {activeTab === 'config' && <ConfigPage onNotify={notify} />}
+        {activeTab === 'config' && (
+          <ConfigPage
+            onNotify={notify}
+            onLicenseCleared={(reason) => {
+              setAccount(null);
+              setActiveTab('pos');
+              setLicenseReason(reason);
+              setLicenseState('invalid');
+            }}
+          />
+        )}
 
         {toast && (
           <div

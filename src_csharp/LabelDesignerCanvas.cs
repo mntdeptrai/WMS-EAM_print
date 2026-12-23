@@ -619,7 +619,7 @@ namespace WmsNative
         {
             if (_cachedRustVersion != null) return _cachedRustVersion;
             try { _cachedRustVersion = RustPrintCore.GetVersion(); }
-            catch { _cachedRustVersion = "sidelax-core"; }
+            catch { _cachedRustVersion = "print-core"; }
             return _cachedRustVersion;
         }
 

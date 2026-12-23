@@ -1,5 +1,5 @@
 [package]
-name = "sidelax-core"
+name = "print-core"
 version = "1.0.3"
 edition = "2024"
 publish = false

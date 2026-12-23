@@ -1,6 +1,6 @@
 [package]
 name = "wms-eam-macos"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2021"
 
 [lib]
@@ -19,4 +19,4 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
 serialport = "4"
-sidelax-core = { path = "../../src_rust_core" }
+print-core = { path = "../../src_rust_core" }

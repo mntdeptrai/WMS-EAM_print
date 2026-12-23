@@ -17,7 +17,7 @@ publish/config.json
 publish/*.exe
 publish/*.zip
 publish/*.db*
-publish/sidelax_core.dll
+publish/print_core.dll
 publish/label_print_settings.json
 
 pda_utouch2/.dart_tool/

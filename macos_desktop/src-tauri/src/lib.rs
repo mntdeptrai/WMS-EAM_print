@@ -3,7 +3,7 @@ mod rfid_serial;
 use base64::Engine;
 use rfid_serial::{RfidSerialState, RfidStatus, SerialPortInfo};
 use serde::{Deserialize, Serialize};
-use sidelax_core::labels::{
+use print_core::labels::{
     format_counter, CounterSequenceMethod, CounterSequenceSettings, CounterUnderflowBehavior,
 };
 use std::collections::HashMap;

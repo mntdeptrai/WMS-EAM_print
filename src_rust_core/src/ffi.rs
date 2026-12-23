@@ -81,7 +81,7 @@ pub unsafe extern "C" fn sidelax_free_str(ptr: *mut c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sidelax_version() -> *mut c_char {
-    into_c_str(format!("sidelax-core-rs {}", env!("CARGO_PKG_VERSION")))
+    into_c_str(format!("print-core-rs {}", env!("CARGO_PKG_VERSION")))
 }
 
 #[unsafe(no_mangle)]

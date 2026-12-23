@@ -10,7 +10,7 @@ namespace WmsNative
 {
     public static class RustPrintCore
     {
-        private const string DllName = "sidelax_core.dll";
+        private const string DllName = "print_core.dll";
         private static readonly JavaScriptSerializer Serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]

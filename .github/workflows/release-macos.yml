@@ -56,7 +56,7 @@ jobs:
           Push-Location src_rust_core
           cargo build --release --target i686-pc-windows-msvc
           Pop-Location
-          Copy-Item "src_rust_core\target\i686-pc-windows-msvc\release\sidelax_core.dll" "publish\sidelax_core.dll" -Force
+          Copy-Item "src_rust_core\target\i686-pc-windows-msvc\release\print_core.dll" "publish\print_core.dll" -Force
           powershell -ExecutionPolicy Bypass -File .\build_setup.ps1
           Copy-Item "publish\WMS&EAM.exe" "publish\WMS-EAM-Windows-Setup.exe" -Force
 

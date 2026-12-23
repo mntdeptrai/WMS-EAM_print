@@ -18,7 +18,7 @@ $setupOut = Join-Path $publishDir "WMS&EAM.exe"
 $fwDir = Split-Path -Parent $csc
 $wpfDir = Join-Path $fwDir "WPF"
 $rustCoreDir = Join-Path $root "src_rust_core"
-$rustDllOut = Join-Path $publishDir "sidelax_core.dll"
+$rustDllOut = Join-Path $publishDir "print_core.dll"
 if ((Test-Path (Join-Path $rustCoreDir "Cargo.toml")) -and (-not (Test-Path $rustDllOut))) {
     $cargoExe = Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"
     if (Test-Path $cargoExe) {
@@ -29,7 +29,7 @@ if ((Test-Path (Join-Path $rustCoreDir "Cargo.toml")) -and (-not (Test-Path $rus
         } finally {
             Pop-Location
         }
-        Copy-Item (Join-Path $rustCoreDir "target\i686-pc-windows-msvc\release\sidelax_core.dll") $rustDllOut -Force
+        Copy-Item (Join-Path $rustCoreDir "target\i686-pc-windows-msvc\release\print_core.dll") $rustDllOut -Force
     }
 }
 
@@ -50,7 +50,7 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 try {
     Copy-Item $appOut (Join-Path $stageDir "WmsDesktop.exe") -Force
     Copy-Item (Join-Path $publishDir "WmsDesktop.exe.config") (Join-Path $stageDir "WmsDesktop.exe.config") -Force
-    foreach ($f in @("UHFAPI.dll", "usb.dll", "sidelax_core.dll", "app.ico", "logo.png")) {
+    foreach ($f in @("UHFAPI.dll", "usb.dll", "print_core.dll", "app.ico", "logo.png")) {
         $p = Join-Path $publishDir $f
         if (Test-Path $p) {
             Copy-Item $p (Join-Path $stageDir $f) -Force

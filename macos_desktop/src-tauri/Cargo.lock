@@ -2871,7 +2871,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "sidelax-core"
+name = "print-core"
 version = "1.0.3"
 dependencies = [
  "serde",
@@ -4366,7 +4366,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
- "sidelax-core",
+ "print-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

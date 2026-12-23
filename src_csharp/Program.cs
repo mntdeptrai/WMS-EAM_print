@@ -193,7 +193,8 @@ namespace WmsNative
                 }
             }
 
-            SetDllDirectory(targetDir);
+            string dllDir = File.Exists(Path.Combine(baseDir, "UHFAPI.dll")) ? baseDir : targetDir;
+            SetDllDirectory(dllDir);
 
             ExtractResource("usb.dll", Path.Combine(targetDir, "usb.dll"), false);
             ExtractResource("UHFAPI.dll", Path.Combine(targetDir, "UHFAPI.dll"), false);
@@ -203,8 +204,12 @@ namespace WmsNative
 
             try
             {
-                LoadLibrary(Path.Combine(targetDir, "usb.dll"));
-                LoadLibrary(Path.Combine(targetDir, "UHFAPI.dll"));
+                string usbPath = File.Exists(Path.Combine(baseDir, "usb.dll")) ? Path.Combine(baseDir, "usb.dll") : Path.Combine(targetDir, "usb.dll");
+                string uhfPath = File.Exists(Path.Combine(baseDir, "UHFAPI.dll")) ? Path.Combine(baseDir, "UHFAPI.dll") : Path.Combine(targetDir, "UHFAPI.dll");
+                string printCorePath = File.Exists(Path.Combine(baseDir, "print_core.dll")) ? Path.Combine(baseDir, "print_core.dll") : Path.Combine(targetDir, "print_core.dll");
+                LoadLibrary(usbPath);
+                LoadLibrary(uhfPath);
+                LoadLibrary(printCorePath);
             }
             catch
             {

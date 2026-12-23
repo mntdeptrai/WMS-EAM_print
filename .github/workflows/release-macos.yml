@@ -7,7 +7,25 @@ on:
   workflow_dispatch:
 
 jobs:
+  create-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release create "${{ github.ref_name }}" \
+              --title "WMS & EAM ${{ github.ref_name }}" \
+              --notes "macOS Universal (.dmg), Windows installer (WMS-EAM-Windows-Setup.exe), and Android PDA (WMS-EAM-PDA.apk)."
+          fi
+
   build-macos:
+    needs: create-release
+    if: always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped')
     permissions:
       contents: write
     runs-on: macos-latest
@@ -33,13 +51,14 @@ jobs:
           projectPath: macos_desktop
           tagName: v__VERSION__
           releaseName: 'WMS & EAM v__VERSION__'
-          releaseBody: 'macOS Universal (.dmg) from Tauri v2 + Windows installer (WMS&EAM.exe) from C#.'
+          releaseBody: 'macOS Universal (.dmg), Windows installer (WMS-EAM-Windows-Setup.exe), and Android PDA (WMS-EAM-PDA.apk).'
           releaseDraft: false
           prerelease: false
           args: '--target universal-apple-darwin'
 
   build-windows:
-    needs: build-macos
+    needs: create-release
+    if: always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped')
     permissions:
       contents: write
     runs-on: windows-latest
@@ -73,7 +92,8 @@ jobs:
         run: gh release upload "${{ github.ref_name }}" "publish/WMS-EAM-Windows-Setup.exe" --clobber
 
   build-pda:
-    needs: build-macos
+    needs: create-release
+    if: always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped')
     permissions:
       contents: write
     runs-on: ubuntu-latest

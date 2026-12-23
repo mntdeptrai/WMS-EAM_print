@@ -17,8 +17,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+          if ! gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create "${{ github.ref_name }}" \
+              --repo "${{ github.repository }}" \
               --title "WMS & EAM ${{ github.ref_name }}" \
               --notes "macOS Universal (.dmg), Windows installer (WMS-EAM-Windows-Setup.exe), and Android PDA (WMS-EAM-PDA.apk)."
           fi

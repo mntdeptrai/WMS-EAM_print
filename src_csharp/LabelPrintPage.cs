@@ -763,7 +763,10 @@ namespace WmsNative
             var btnRow = new FlowLayoutPanel { Location = new Point(0, y), Width = 420, Height = 44, FlowDirection = FlowDirection.LeftToRight, WrapContents = true, BackColor = Theme.Surface, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             var btnTestConn = new SoftButton("Kết nối", ButtonKind.Primary, null) { Width = 140, Height = 36, Margin = new Padding(0, 0, 8, 8) };
             btnTestConn.Click += delegate { RunTestConnection(); };
+            var btnCalib = new SoftButton("Calibration", ButtonKind.Secondary, null) { Width = 140, Height = 36, Margin = new Padding(0, 0, 8, 8) };
+            btnCalib.Click += delegate { RunCalibration(); };
             btnRow.Controls.Add(btnTestConn);
+            btnRow.Controls.Add(btnCalib);
             y += 50;
 
             _lblConnStatus = new Label
@@ -1709,10 +1712,9 @@ namespace WmsNative
         {
             if (_updatingUi) return;
             bool isTcp = _cbPrintMode.SelectedIndex == 2;
-            bool isDriver = _cbPrintMode.SelectedIndex == 0;
             _rowWinPrinter.Visible = !isTcp;
             _rowTcpPrinter.Visible = isTcp;
-            _cbPrinterLang.Enabled = !isDriver;
+            _cbPrinterLang.Enabled = true;
             SavePrinterSettings();
             UpdatePrinterSummary();
         }
@@ -1808,6 +1810,33 @@ namespace WmsNative
                 _lblConnStatus.ForeColor = Color.FromArgb(185, 28, 28);
                 _lblConnStatus.Text = ex.Message;
                 Notify("Kết nối thất bại: " + ex.Message, true);
+            }
+            finally
+            {
+                Cursor = Cursors.Default;
+            }
+        }
+
+        private void RunCalibration()
+        {
+            var cfg = BuildCurrentSettings();
+            LabelTemplateStore.SaveSettings(cfg);
+            _lblConnStatus.ForeColor = Theme.Muted;
+            _lblConnStatus.Text = "Đang gửi lệnh Calibration...";
+            Application.DoEvents();
+            try
+            {
+                Cursor = Cursors.WaitCursor;
+                string msg = PrintTransportService.SendCalibration(cfg);
+                _lblConnStatus.ForeColor = Color.FromArgb(21, 128, 61);
+                _lblConnStatus.Text = msg;
+                Notify(msg, false);
+            }
+            catch (Exception ex)
+            {
+                _lblConnStatus.ForeColor = Color.FromArgb(185, 28, 28);
+                _lblConnStatus.Text = ex.Message;
+                Notify("Gửi Calibration thất bại: " + ex.Message, true);
             }
             finally
             {

@@ -76,6 +76,7 @@ namespace WmsNative
             using (var bmp = LabelRenderer.RenderToBitmap(template, record, recordIndex, dpi, false))
             {
                 string labelZpl = RustPrintCore.BuildZplFromBitmap(widthDots, heightDots, offsetY, copies, bmp, rfidCmd);
+                labelZpl = System.Text.RegularExpressions.Regex.Replace(labelZpl, @"\^PW\d+\r?\n?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 if (printSpeed >= 1 && printSpeed <= 14 && labelZpl.StartsWith("^XA\r\n", StringComparison.Ordinal))
                 {
                     labelZpl = "^XA\r\n^PR" + printSpeed.ToString(CultureInfo.InvariantCulture) + "\r\n" + labelZpl.Substring(5);
@@ -647,6 +648,43 @@ namespace WmsNative
                 }
                 ClosePrinter(hPrinter);
                 return "Máy in Windows sẵn sàng: " + prn;
+            }
+        }
+
+        public static string SendCalibration(PrintTransportSettings settings)
+        {
+            if (settings == null) throw new ArgumentNullException("settings");
+            string lang = ((settings.CommandLanguage ?? "ZPL").Trim()).ToUpperInvariant();
+            string cmd;
+            if (lang == "PPL") cmd = "^ee\r\n";
+            else if (lang == "EZPL") cmd = "~S,SENSOR\r\n";
+            else if (lang == "TSPL") cmd = "GAPDETECT\r\n";
+            else
+            {
+                lang = "ZPL";
+                cmd = "~JC\r\n";
+            }
+
+            byte[] data = Encoding.ASCII.GetBytes(cmd);
+            string mode = settings.Mode ?? "WindowsDriver";
+            if (string.Equals(mode, "TcpZpl", StringComparison.OrdinalIgnoreCase))
+            {
+                string host;
+                int explicitPort;
+                ParseHostAndOptionalPort(settings.TcpHost, out host, out explicitPort);
+                if (string.IsNullOrEmpty(host))
+                    throw new InvalidOperationException("Vui lòng nhập địa chỉ IP máy in.");
+                int port = explicitPort > 0 ? explicitPort : (settings.TcpPort > 0 ? settings.TcpPort : 9100);
+                SendRawToTcp(host, port, data);
+                return "Đã gửi lệnh Calibration (" + lang + ": " + cmd.Trim() + ") tới " + host + ":" + port;
+            }
+            else
+            {
+                string prn = (settings.PrinterName ?? "").Trim();
+                if (string.IsNullOrEmpty(prn))
+                    throw new InvalidOperationException("Vui lòng chọn máy in Windows.");
+                SendRawToWindowsPrinter(prn, data, "WMS Calibration");
+                return "Đã gửi lệnh Calibration (" + lang + ": " + cmd.Trim() + ") qua driver tới " + prn;
             }
         }
 

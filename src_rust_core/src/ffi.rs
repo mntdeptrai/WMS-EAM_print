@@ -394,7 +394,7 @@ pub unsafe extern "C" fn sidelax_build_zpl_from_bgra(
     stride: i32,
     rfid_zpl: *const c_char,
 ) -> *mut c_char {
-    let w_dots = width_dots.max(16);
+    let _w_dots = width_dots.max(16);
     let h_dots = height_dots.max(16);
     let pq = copies.max(1);
     let crop_top = (-offset_y_dots).max(0);
@@ -445,7 +445,6 @@ pub unsafe extern "C" fn sidelax_build_zpl_from_bgra(
     zpl.push_str("^XA\r\n");
     zpl.push_str("^CI28\r\n");
     zpl.push_str("^LH0,0\r\n");
-    zpl.push_str(&format!("^PW{w_dots}\r\n"));
     zpl.push_str(&format!("^LL{h_dots}\r\n"));
     if !rfid.trim().is_empty() {
         zpl.push_str(rfid.trim());

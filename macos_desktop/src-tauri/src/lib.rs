@@ -345,7 +345,7 @@ fn build_zpl_from_rgba(
         .decode(rgba_base64)
         .map_err(|e| format!("Giải mã bitmap thất bại: {e}"))?;
 
-    let w_dots = width_dots.max(16);
+    let _w_dots = width_dots.max(16);
     let h_dots = height_dots.max(16);
     let pq = copies.max(1);
     let crop_top = (-offset_y_dots).max(0);
@@ -400,7 +400,6 @@ fn build_zpl_from_rgba(
     }
     zpl.push_str("^CI28\r\n");
     zpl.push_str("^LH0,0\r\n");
-    zpl.push_str(&format!("^PW{w_dots}\r\n"));
     zpl.push_str(&format!("^LL{h_dots}\r\n"));
     if !rfid_zpl.trim().is_empty() {
         zpl.push_str(rfid_zpl.trim());

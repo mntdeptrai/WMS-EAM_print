@@ -74,6 +74,31 @@ export interface WmsBin {
   rack_id?: string;
 }
 
+export interface InboundOrderItem {
+  id?: string;
+  order_id?: string;
+  item_id?: string;
+  sku: string;
+  name?: string;
+  required_qty: number;
+  received_qty?: number;
+  expected_epcs?: string[];
+  received_epcs?: string[];
+}
+
+export interface InboundOrder {
+  id: string;
+  code: string;
+  supplier_id?: string;
+  supplier_name?: string;
+  notes?: string;
+  status?: string;
+  total_required?: number;
+  total_received?: number;
+  created_at?: string;
+  items?: InboundOrderItem[];
+}
+
 export interface InboundReceiptLine {
   id?: string;
   item_id?: string;

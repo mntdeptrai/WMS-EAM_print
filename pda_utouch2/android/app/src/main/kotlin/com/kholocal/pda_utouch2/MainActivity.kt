@@ -9,6 +9,8 @@ import android.media.AudioManager
 import android.media.SoundPool
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
@@ -36,6 +38,22 @@ class MainActivity : FlutterActivity() {
     private val prefsName = "wms_utouch2_prefs"
     private var methodChannel: MethodChannel? = null
     private var utouchDriver: UtouchRfidDriver? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private val tagBatchLock = Any()
+    private val pendingTagBatch = LinkedHashMap<String, Int>()
+    private var tagBatchScheduled = false
+    private val flushTagBatchRunnable = Runnable {
+        val batch: List<Map<String, Any>>
+        synchronized(tagBatchLock) {
+            tagBatchScheduled = false
+            if (pendingTagBatch.isEmpty()) return@Runnable
+            batch = pendingTagBatch.entries.map { mapOf("epc" to it.key, "rssi" to it.value) }
+            pendingTagBatch.clear()
+        }
+        if (triggerHeld && !barcodeTriggerMode) {
+            methodChannel?.invokeMethod("onTagsBatch", batch)
+        }
+    }
     private var mBarcodeScanner: Any? = null
     private var mBarcodeStartScanMethod: Method? = null
     private var mBarcodeStopScanMethod: Method? = null
@@ -421,10 +439,16 @@ class MainActivity : FlutterActivity() {
 
         val driver = UtouchRfidDriver(this, savedPower) { epc, rssi ->
             if (!triggerHeld || barcodeTriggerMode) return@UtouchRfidDriver
-            runOnUiThread {
-                if (triggerHeld && !barcodeTriggerMode) {
-                    channel.invokeMethod("onTagScanned", mapOf("epc" to epc, "rssi" to rssi))
+            var shouldSchedule = false
+            synchronized(tagBatchLock) {
+                pendingTagBatch[epc] = rssi
+                if (!tagBatchScheduled) {
+                    tagBatchScheduled = true
+                    shouldSchedule = true
                 }
+            }
+            if (shouldSchedule) {
+                uiHandler.postDelayed(flushTagBatchRunnable, 40L)
             }
         }
         utouchDriver = driver
@@ -444,6 +468,11 @@ class MainActivity : FlutterActivity() {
                 }
                 "stopInventory" -> {
                     triggerHeld = false
+                    uiHandler.removeCallbacks(flushTagBatchRunnable)
+                    synchronized(tagBatchLock) {
+                        pendingTagBatch.clear()
+                        tagBatchScheduled = false
+                    }
                     thread {
                         driver.requestStopInventory()
                         runOnUiThread { result.success(true) }
@@ -483,8 +512,7 @@ class MainActivity : FlutterActivity() {
                     result.success(mapOf("soundEnabled" to soundEnabled))
                 }
                 "getDeviceInfo" -> {
-                    val savedUrl = prefs.getString("server_url", "http://192.168.1.168:3000/api/v1")
-                        ?: "http://192.168.1.168:3000/api/v1"
+                    val savedUrl = prefs.getString("server_url", "") ?: ""
                     val power = driver.getPower()
                     val savedSession = prefs.getString("user_session", null)
                     result.success(
@@ -678,6 +706,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         triggerHeld = false
+        uiHandler.removeCallbacks(flushTagBatchRunnable)
+        synchronized(tagBatchLock) {
+            pendingTagBatch.clear()
+            tagBatchScheduled = false
+        }
         scanSoundReady = false
         scanSoundId = 0
         try {

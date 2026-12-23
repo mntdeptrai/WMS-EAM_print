@@ -7126,5 +7126,217 @@ namespace WmsNative
                 });
             });
         }
+
+        private void ShowImportInboundPoDialog()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = "Chọn file Excel/CSV đơn nhập kho (PO)";
+                ofd.Filter = "Excel/CSV (*.xlsx;*.csv)|*.xlsx;*.csv|Tất cả (*.*)|*.*";
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+                string detectedPo;
+                string detectedSupplier;
+                List<Dictionary<string, object>> parsedItems;
+                try
+                {
+                    parsedItems = ExcelImporter.LoadPoFromFile(ofd.FileName, out detectedPo, out detectedSupplier);
+                }
+                catch (Exception ex)
+                {
+                    Notify("Không đọc được file PO: " + ex.Message, true);
+                    return;
+                }
+
+                if (parsedItems == null || parsedItems.Count == 0)
+                {
+                    Notify("File không có dòng sản phẩm hợp lệ (cần cột SKU và Số lượng).", true);
+                    return;
+                }
+
+                int totalReq = 0;
+                for (int i = 0; i < parsedItems.Count; i++) totalReq += SafeInt(parsedItems[i], "required_qty", 1);
+
+                var dlg = Ui.CreateDialog("Import đơn nhập kho (PO)", 640, 520);
+                var txtCode = new SoftInput(null)
+                {
+                    Dock = DockStyle.Top,
+                    Text = !string.IsNullOrEmpty(detectedPo) ? detectedPo : ("PO-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"))
+                };
+                txtCode.Box.CharacterCasing = CharacterCasing.Upper;
+                var txtSup = new SoftInput(null)
+                {
+                    Dock = DockStyle.Top,
+                    Placeholder = "Tên nhà cung cấp (tùy chọn)",
+                    Text = detectedSupplier ?? ""
+                };
+                var grid = Ui.CreateGrid("Không có dòng sản phẩm", "");
+                grid.Dock = DockStyle.Fill;
+                grid.Columns.Add("sku", "Mã SKU");
+                grid.Columns.Add("name", "Tên sản phẩm");
+                grid.Columns.Add("qty", "SL cần nhập");
+                grid.Columns["sku"].FillWeight = 28;
+                grid.Columns["name"].FillWeight = 52;
+                grid.Columns["qty"].FillWeight = 20;
+                for (int i = 0; i < parsedItems.Count; i++)
+                {
+                    grid.Rows.Add(
+                        SafeString(parsedItems[i], "sku"),
+                        SafeString(parsedItems[i], "name"),
+                        SafeInt(parsedItems[i], "required_qty", 1)
+                    );
+                }
+
+                var lblSummary = new Label
+                {
+                    Text = string.Format("Tệp: {0}  ·  {1} mặt hàng  ·  Tổng {2} sản phẩm", Path.GetFileName(ofd.FileName), parsedItems.Count, totalReq),
+                    Font = Theme.BodyStrong,
+                    ForeColor = Theme.Ink,
+                    Dock = DockStyle.Top,
+                    Height = 28
+                };
+
+                var topPanel = new Panel { Dock = DockStyle.Top, Height = 152, Padding = new Padding(16, 12, 16, 8) };
+                var lblCode = new Label { Text = "Mã đơn PO", Font = Theme.Caption, ForeColor = Theme.Muted, Dock = DockStyle.Top, Height = 18 };
+                var lblSup = new Label { Text = "Nhà cung cấp", Font = Theme.Caption, ForeColor = Theme.Muted, Dock = DockStyle.Top, Height = 22, Padding = new Padding(0, 6, 0, 0) };
+                topPanel.Controls.Add(lblSummary);
+                topPanel.Controls.Add(txtSup);
+                topPanel.Controls.Add(lblSup);
+                topPanel.Controls.Add(txtCode);
+                topPanel.Controls.Add(lblCode);
+
+                var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 0, 16, 8) };
+                gridHost.Controls.Add(grid);
+
+                var footer = new Panel { Dock = DockStyle.Bottom, Height = 56, Padding = new Padding(16, 8, 16, 12) };
+                var btnConfirm = new SoftButton("Tạo đơn PO & đồng bộ PDA", ButtonKind.Primary, "check") { Dock = DockStyle.Right, Width = 220 };
+                var btnCancel = new SoftButton("Hủy", ButtonKind.Secondary, null) { Dock = DockStyle.Right, Width = 90 };
+                btnCancel.Click += (s, e) => dlg.Close();
+                btnConfirm.Click += (s, e) =>
+                {
+                    btnConfirm.Enabled = false;
+                    string poCodeIn = (txtCode.Text ?? "").Trim().ToUpperInvariant();
+                    string supIn = (txtSup.Text ?? "").Trim();
+                    string noteIn = "Import PO từ file " + Path.GetFileName(ofd.FileName);
+                    ThreadPool.QueueUserWorkItem((_) =>
+                    {
+                        string createdCode;
+                        int createdReq;
+                        string err;
+                        bool ok = ApiClient.Instance.CreateInboundOrder(poCodeIn, "", supIn, noteIn, parsedItems, out createdCode, out createdReq, out err);
+                        SafeInvoke(() =>
+                        {
+                            btnConfirm.Enabled = true;
+                            if (ok)
+                            {
+                                dlg.Close();
+                                Notify("Đã tạo đơn " + (createdCode ?? poCodeIn) + " (" + createdReq + " SP) — PDA đã có thể quét nhập!");
+                                LoadInboundData();
+                            }
+                            else
+                            {
+                                Notify(string.IsNullOrEmpty(err) ? "Không thể tạo đơn PO." : err, true);
+                            }
+                        });
+                    });
+                };
+                footer.Controls.Add(btnCancel);
+                footer.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 8 });
+                footer.Controls.Add(btnConfirm);
+
+                dlg.Controls.Add(gridHost);
+                dlg.Controls.Add(topPanel);
+                dlg.Controls.Add(footer);
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void ShowInboundPoListDialog()
+        {
+            var dlg = Ui.CreateDialog("Danh sách đơn nhập kho (PO)", 780, 500);
+            var grid = Ui.CreateGrid("Chưa có đơn PO nào", "Bấm Import đơn PO trên màn hình Nhập kho để tạo đơn cho PDA.");
+            grid.Dock = DockStyle.Fill;
+            grid.Columns.Add("code", "Mã PO");
+            grid.Columns.Add("supplier", "Nhà cung cấp");
+            grid.Columns.Add("progress", "Tiến độ");
+            grid.Columns.Add("status", "Trạng thái");
+            grid.Columns.Add("created", "Ngày tạo");
+            grid.Columns["code"].FillWeight = 22;
+            grid.Columns["supplier"].FillWeight = 24;
+            grid.Columns["progress"].FillWeight = 16;
+            grid.Columns["status"].FillWeight = 16;
+            grid.Columns["created"].FillWeight = 22;
+
+            var poList = new List<Dictionary<string, object>>();
+            Action loadOrders = () =>
+            {
+                ThreadPool.QueueUserWorkItem((_) =>
+                {
+                    var rows = ApiClient.Instance.GetInboundOrders();
+                    SafeInvoke(() =>
+                    {
+                        poList.Clear();
+                        grid.Rows.Clear();
+                        if (rows != null)
+                        {
+                            for (int i = 0; i < rows.Count; i++)
+                            {
+                                var r = rows[i];
+                                poList.Add(r);
+                                string st = SafeString(r, "status").ToUpperInvariant();
+                                string stLabel = st == "COMPLETED" ? "Hoàn tất" : (st == "PROCESSING" ? "Đang nhập" : "Chờ nhập");
+                                int rec = SafeInt(r, "total_received", 0);
+                                int req = SafeInt(r, "total_required", 0);
+                                grid.Rows.Add(
+                                    SafeString(r, "code"),
+                                    SafeString(r, "supplier_name", "-"),
+                                    rec + " / " + req + " SP",
+                                    stLabel,
+                                    SafeString(r, "created_at")
+                                );
+                            }
+                        }
+                    });
+                });
+            };
+
+            var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 8) };
+            gridHost.Controls.Add(grid);
+
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = 56, Padding = new Padding(16, 8, 16, 12) };
+            var btnRefresh = new SoftButton("Làm mới", ButtonKind.Secondary, "refresh") { Dock = DockStyle.Left, Width = 110 };
+            var btnDelete = new SoftButton("Xóa PO chọn", ButtonKind.DangerGhost, "trash") { Dock = DockStyle.Left, Width = 130 };
+            var btnClose = new SoftButton("Đóng", ButtonKind.Primary, null) { Dock = DockStyle.Right, Width = 100 };
+            btnClose.Click += (s, e) => dlg.Close();
+            btnRefresh.Click += (s, e) => loadOrders();
+            btnDelete.Click += (s, e) =>
+            {
+                if (grid.SelectedRows.Count == 0) return;
+                int rowIdx = grid.SelectedRows[0].Index;
+                if (rowIdx < 0 || rowIdx >= poList.Count) return;
+                string id = SafeString(poList[rowIdx], "id");
+                string code = SafeString(poList[rowIdx], "code");
+                if (MessageBox.Show(dlg, "Xóa đơn PO " + code + "?", "Xác nhận", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                ThreadPool.QueueUserWorkItem((_) =>
+                {
+                    string err;
+                    bool ok = ApiClient.Instance.DeleteInboundOrder(id, out err);
+                    SafeInvoke(() =>
+                    {
+                        if (ok) { Notify("Đã xóa đơn PO " + code); loadOrders(); }
+                        else Notify(string.IsNullOrEmpty(err) ? "Không thể xóa đơn PO." : err, true);
+                    });
+                });
+            };
+            footer.Controls.Add(btnClose);
+            footer.Controls.Add(btnDelete);
+            footer.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 8 });
+            footer.Controls.Add(btnRefresh);
+
+            dlg.Controls.Add(gridHost);
+            dlg.Controls.Add(footer);
+            loadOrders();
+            dlg.ShowDialog(this);
+        }
     }
 }

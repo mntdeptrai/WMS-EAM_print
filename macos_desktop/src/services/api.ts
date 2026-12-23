@@ -3,6 +3,7 @@ import type {
   AccountInfo,
   AppConfig,
   GoodsDelivery,
+  InboundOrder,
   InboundReceipt,
   InventoryBalance,
   InventoryTrendPoint,
@@ -242,6 +243,18 @@ export const api = {
 
   async createBin(payload: { warehouse_id?: string; rack_id?: string; code: string; name?: string }): Promise<unknown> {
     return request('POST', '/bins', payload);
+  },
+
+  async getInboundOrders(): Promise<InboundOrder[]> {
+    return unwrapArray<InboundOrder>(await request('GET', '/inbound-orders'));
+  },
+
+  async createInboundOrder(payload: Record<string, unknown>): Promise<unknown> {
+    return request('POST', '/inbound-orders', payload);
+  },
+
+  async deleteInboundOrder(id: string): Promise<unknown> {
+    return request('DELETE', `/inbound-orders/${encodeURIComponent(id)}`);
   },
 
   async getInboundReceipts(): Promise<InboundReceipt[]> {

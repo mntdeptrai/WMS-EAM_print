@@ -6,18 +6,20 @@ import hmac
 import hashlib
 import sqlite3
 import datetime
+import traceback
 import urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wms.db")
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA temp_store = MEMORY")
     conn.execute("PRAGMA cache_size = -16000")
+    conn.execute("PRAGMA busy_timeout = 15000")
     return conn
 
 def init_db():
@@ -218,6 +220,33 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS inbound_orders (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL UNIQUE,
+                supplier_id TEXT,
+                supplier_name TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                total_required INTEGER NOT NULL DEFAULT 0,
+                total_received INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS inbound_order_items (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                item_id TEXT,
+                sku TEXT NOT NULL,
+                name TEXT DEFAULT '',
+                required_qty INTEGER NOT NULL DEFAULT 1,
+                received_qty INTEGER NOT NULL DEFAULT 0,
+                expected_epcs_json TEXT DEFAULT '[]',
+                received_epcs_json TEXT DEFAULT '[]',
+                FOREIGN KEY (order_id) REFERENCES inbound_orders (id) ON DELETE CASCADE
+            )
+        """)
 
         for col_def in [
             "supplier_id TEXT",
@@ -340,12 +369,18 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_receipts_code ON inbound_receipts (code)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_receipts_created ON inbound_receipts (created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_receipt_items_rid ON inbound_receipt_items (receipt_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_orders_created ON inbound_orders (created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_order_items_oid ON inbound_order_items (order_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sales_account_id ON sales_orders (account_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_accounts_username ON accounts (username)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sales_returns_created ON sales_returns (created_at)")
 
         conn.commit()
     conn.close()
+
+def get_default_warehouse_id(conn):
+    row = conn.execute("SELECT id FROM warehouses ORDER BY created_at ASC LIMIT 1").fetchone()
+    return str(row["id"] or "").strip() if row else ""
 
 def compute_inventory_trend(cur, mode, wh_id="", today=None):
     if today is None:
@@ -894,6 +929,45 @@ class WmsHandler(BaseHTTPRequestHandler):
                 rows = [dict(r) for r in cur.fetchall()]
                 return self._send_json(200, {"data": rows})
 
+            elif path == "/api/v1/inbound-orders":
+                cur = conn.cursor()
+                cur.execute("""
+                    SELECT id, code, COALESCE(supplier_id, '') AS supplier_id, COALESCE(supplier_name, '') AS supplier_name,
+                           COALESCE(notes, '') AS notes, COALESCE(status, 'PENDING') AS status,
+                           total_required, total_received, created_at
+                    FROM inbound_orders
+                    ORDER BY created_at DESC
+                    LIMIT 200
+                """)
+                orders = [dict(r) for r in cur.fetchall()]
+                cur.execute("""
+                    SELECT ioi.id, ioi.order_id, COALESCE(ioi.item_id, '') AS item_id, ioi.sku,
+                           COALESCE(NULLIF(ioi.name, ''), COALESCE(i.name, ioi.sku)) AS name,
+                           ioi.required_qty, ioi.received_qty,
+                           COALESCE(ioi.expected_epcs_json, '[]') AS expected_epcs_json,
+                           COALESCE(ioi.received_epcs_json, '[]') AS received_epcs_json
+                    FROM inbound_order_items ioi
+                    LEFT JOIN items i ON ioi.item_id = i.id
+                    ORDER BY ioi.rowid ASC
+                """)
+                by_order = {}
+                for ir in cur.fetchall():
+                    d = dict(ir)
+                    try:
+                        d["expected_epcs"] = json.loads(d.get("expected_epcs_json") or "[]")
+                    except Exception:
+                        d["expected_epcs"] = []
+                    try:
+                        d["received_epcs"] = json.loads(d.get("received_epcs_json") or "[]")
+                    except Exception:
+                        d["received_epcs"] = []
+                    by_order.setdefault(d.get("order_id"), []).append(d)
+                for ord_row in orders:
+                    lines = by_order.get(ord_row["id"], [])
+                    ord_row["items"] = lines
+                    ord_row["line_count"] = len(lines)
+                return self._send_json(200, {"data": orders})
+
             elif path == "/api/v1/inbound-receipts":
                 cur = conn.cursor()
                 cur.execute("""
@@ -973,6 +1047,9 @@ class WmsHandler(BaseHTTPRequestHandler):
 
             else:
                 return self._send_json(404, {"error": "Not found", "path": path})
+        except Exception as ex:
+            traceback.print_exc()
+            return self._send_json(500, {"success": False, "error": str(ex)})
         finally:
             conn.close()
 
@@ -1111,6 +1188,9 @@ class WmsHandler(BaseHTTPRequestHandler):
                 return self._send_json(200, {"success": True, "id": real_id})
             else:
                 return self._send_json(404, {"error": "Not found", "path": path})
+        except Exception as ex:
+            traceback.print_exc()
+            return self._send_json(500, {"success": False, "error": str(ex)})
         finally:
             conn.close()
 
@@ -1159,6 +1239,15 @@ class WmsHandler(BaseHTTPRequestHandler):
                 with conn:
                     conn.execute("DELETE FROM coupons WHERE id = ? OR UPPER(code) = ?", (coupon_id, coupon_id.upper()))
                 return self._send_json(200, {"success": True, "deleted": coupon_id})
+            elif path.startswith("/api/v1/inbound-orders/"):
+                ord_id = urllib.parse.unquote(path.split("/")[4])
+                with conn:
+                    found = conn.execute("SELECT id FROM inbound_orders WHERE id = ? OR UPPER(code) = ?", (ord_id, ord_id.upper())).fetchall()
+                    for row in found:
+                        real_id = row["id"]
+                        conn.execute("DELETE FROM inbound_order_items WHERE order_id = ?", (real_id,))
+                        conn.execute("DELETE FROM inbound_orders WHERE id = ?", (real_id,))
+                return self._send_json(200, {"success": True, "deleted": ord_id})
             elif path.startswith("/api/v1/inbound-receipts/"):
                 rec_id = urllib.parse.unquote(path.split("/")[4])
                 with conn:
@@ -1171,6 +1260,9 @@ class WmsHandler(BaseHTTPRequestHandler):
                 return self._send_json(200, {"success": True, "deleted": rec_id})
             else:
                 return self._send_json(404, {"error": "Not found", "path": path})
+        except Exception as ex:
+            traceback.print_exc()
+            return self._send_json(500, {"success": False, "error": str(ex)})
         finally:
             conn.close()
 
@@ -1330,9 +1422,10 @@ class WmsHandler(BaseHTTPRequestHandler):
                                 sync_qty = max(0, channel_stock - other_stock)
                                 if sync_qty > 0:
                                     asset_name = f"{sku} · {name} #{sync_epc}"
+                                    default_wh = get_default_warehouse_id(conn)
                                     conn.execute("""
                                         INSERT INTO assets (id, code, name, item_id, warehouse_id, bin_id, serial_number, rfid_epc, quantity, is_bulk, status, notes, cost_price, created_at, updated_at)
-                                        VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 1, 'IN_STOCK', 'Tồn đồng bộ KiotViet', ?, ?, ?)
+                                        VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, 1, 'IN_STOCK', 'Tồn đồng bộ KiotViet', ?, ?, ?)
                                         ON CONFLICT(rfid_epc) DO UPDATE SET
                                             item_id = excluded.item_id,
                                             name = excluded.name,
@@ -1341,7 +1434,7 @@ class WmsHandler(BaseHTTPRequestHandler):
                                             status = 'IN_STOCK',
                                             cost_price = excluded.cost_price,
                                             updated_at = excluded.updated_at
-                                    """, (str(uuid.uuid4()), sync_epc, asset_name, resolved_id, sync_epc, sync_epc, sync_qty, cost_price, now, now))
+                                    """, (str(uuid.uuid4()), sync_epc, asset_name, resolved_id, default_wh, sync_epc, sync_epc, sync_qty, cost_price, now, now))
                                 else:
                                     conn.execute("DELETE FROM assets WHERE rfid_epc = ?", (sync_epc,))
                         inserted += 1
@@ -1447,13 +1540,14 @@ class WmsHandler(BaseHTTPRequestHandler):
                 receipt_notes = str(body.get("notes") or "").strip() if isinstance(body, dict) else ""
                 receipt_lines = {}
                 receipt_line_order = []
+                fallback_wh_id = get_default_warehouse_id(conn)
                 with conn:
                     for a, epc, qty, is_bulk, item_id in batch_entries:
                         asset_id = str(uuid.uuid4())
                         name = a.get("name") or ("Sản phẩm #" + epc)
                         b_code = (a.get("bin_code") or "").strip().upper()
                         bin_id = a.get("bin_id") or bin_map.get(b_code)
-                        wh_id = a.get("warehouse_id")
+                        wh_id = str(a.get("warehouse_id") or "").strip() or fallback_wh_id
                         status = a.get("status") or "IN_STOCK"
                         notes = a.get("notes") or ""
                         supplier_id = a.get("supplier_id")
@@ -1572,6 +1666,297 @@ class WmsHandler(BaseHTTPRequestHandler):
                     )
                 return self._send_json(201, {"success": True, "id": cid, "code": code, "name": name})
 
+            elif path == "/api/v1/inbound-orders":
+                code = str(body.get("code") or "").strip().upper()
+                if not code:
+                    code = "PO-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                if conn.execute("SELECT id FROM inbound_orders WHERE UPPER(code) = ?", (code,)).fetchone():
+                    return self._send_json(200, {"success": False, "error": f"Mã đơn PO {code} đã tồn tại."})
+                supplier_id = str(body.get("supplier_id") or "").strip()
+                supplier_name = str(body.get("supplier_name") or "").strip()
+                notes = str(body.get("notes") or "").strip()
+                raw_items = body.get("items") or body.get("lines") or []
+                if not isinstance(raw_items, list) or len(raw_items) == 0:
+                    return self._send_json(200, {"success": False, "error": "Đơn PO phải có ít nhất 1 dòng sản phẩm."})
+
+                now = datetime.datetime.now().isoformat()
+                all_items_rows = conn.execute("SELECT id, sku, name FROM items").fetchall()
+                item_by_sku = {str(r["sku"] or "").strip().upper(): (r["id"], str(r["name"] or "")) for r in all_items_rows if r["sku"]}
+
+                merged = {}
+                order_keys = []
+                for it in raw_items:
+                    if not isinstance(it, dict):
+                        continue
+                    sku = str(it.get("sku") or "").strip()
+                    if not sku:
+                        continue
+                    sku_key = sku.upper()
+                    name = str(it.get("name") or it.get("product_name") or "").strip()
+                    qty = max(1, int(it.get("required_qty") or it.get("quantity") or 1))
+                    exp_epcs = [str(e or "").strip().upper() for e in (it.get("expected_epcs") or it.get("epcs") or []) if str(e or "").strip()]
+                    if exp_epcs and qty < len(exp_epcs):
+                        qty = len(exp_epcs)
+                    if sku_key not in merged:
+                        order_keys.append(sku_key)
+                        merged[sku_key] = {
+                            "item_id": str(it.get("item_id") or "").strip(),
+                            "sku": sku,
+                            "name": name,
+                            "required_qty": qty,
+                            "expected_epcs": list(dict.fromkeys(exp_epcs)),
+                        }
+                    else:
+                        merged[sku_key]["required_qty"] += qty
+                        if not merged[sku_key]["name"] and name:
+                            merged[sku_key]["name"] = name
+                        existing_e = set(merged[sku_key]["expected_epcs"])
+                        for e in exp_epcs:
+                            if e not in existing_e:
+                                existing_e.add(e)
+                                merged[sku_key]["expected_epcs"].append(e)
+
+                if not order_keys:
+                    return self._send_json(200, {"success": False, "error": "Không có dòng sản phẩm hợp lệ (thiếu mã SKU)."})
+
+                order_id = str(uuid.uuid4())
+                total_required = 0
+                with conn:
+                    for sku_key in order_keys:
+                        entry = merged[sku_key]
+                        if sku_key in item_by_sku:
+                            resolved_id, resolved_name = item_by_sku[sku_key]
+                            entry["item_id"] = resolved_id
+                            if not entry["name"]:
+                                entry["name"] = resolved_name
+                        else:
+                            new_item_id = str(uuid.uuid4())
+                            item_name = entry["name"] or entry["sku"]
+                            conn.execute(
+                                "INSERT INTO items (id, sku, barcode, name, unit, retail_price, cost_price, image_url, created_at) VALUES (?, ?, ?, ?, 'Cái', 0, 0, '', ?)",
+                                (new_item_id, entry["sku"], entry["sku"], item_name, now)
+                            )
+                            entry["item_id"] = new_item_id
+                            entry["name"] = item_name
+                            item_by_sku[sku_key] = (new_item_id, item_name)
+                        total_required += entry["required_qty"]
+
+                    conn.execute("""
+                        INSERT INTO inbound_orders (id, code, supplier_id, supplier_name, notes, status, total_required, total_received, created_at)
+                        VALUES (?, ?, ?, ?, ?, 'PENDING', ?, 0, ?)
+                    """, (order_id, code, supplier_id or None, supplier_name, notes, total_required, now))
+                    for sku_key in order_keys:
+                        entry = merged[sku_key]
+                        conn.execute("""
+                            INSERT INTO inbound_order_items (id, order_id, item_id, sku, name, required_qty, received_qty, expected_epcs_json, received_epcs_json)
+                            VALUES (?, ?, ?, ?, ?, ?, 0, ?, '[]')
+                        """, (str(uuid.uuid4()), order_id, entry["item_id"], entry["sku"], entry["name"], entry["required_qty"], json.dumps(entry["expected_epcs"], ensure_ascii=False)))
+                return self._send_json(201, {"success": True, "id": order_id, "code": code, "total_required": total_required})
+
+            elif path.startswith("/api/v1/inbound-orders/") and path.endswith("/receive"):
+                ord_id = urllib.parse.unquote(path.split("/")[4])
+                ord_row = conn.execute(
+                    "SELECT id, code, COALESCE(supplier_id, '') AS supplier_id, COALESCE(supplier_name, '') AS supplier_name, COALESCE(status, 'PENDING') AS status, total_required, total_received FROM inbound_orders WHERE id = ? OR UPPER(code) = ?",
+                    (ord_id, ord_id.upper())
+                ).fetchone()
+                if not ord_row:
+                    return self._send_json(200, {"success": False, "error": "Không tìm thấy đơn PO."})
+                if str(ord_row["status"] or "").upper() == "COMPLETED":
+                    return self._send_json(200, {"success": False, "error": "Đơn PO này đã hoàn tất nhập kho."})
+
+                real_ord_id = ord_row["id"]
+                po_code = ord_row["code"]
+                supplier_id = str(body.get("supplier_id") or ord_row["supplier_id"] or "").strip()
+                supplier_name = str(body.get("supplier_name") or ord_row["supplier_name"] or "").strip()
+                notes = str(body.get("notes") or f"Nhập kho theo PO {po_code}").strip()
+                default_wh_id = str(body.get("warehouse_id") or "").strip() or get_default_warehouse_id(conn)
+                raw_lines = body.get("lines") or []
+
+                po_items = conn.execute(
+                    "SELECT id, COALESCE(item_id, '') AS item_id, sku, name, required_qty, received_qty, COALESCE(received_epcs_json, '[]') AS received_epcs_json FROM inbound_order_items WHERE order_id = ?",
+                    (real_ord_id,)
+                ).fetchall()
+                po_by_sku = {str(r["sku"] or "").strip().upper(): dict(r) for r in po_items}
+                po_by_item_id = {str(r["item_id"] or "").strip(): dict(r) for r in po_items if r["item_id"]}
+
+                all_items_rows = conn.execute("SELECT id, sku, name FROM items").fetchall()
+                item_by_sku = {str(r["sku"] or "").strip().upper(): r["id"] for r in all_items_rows if r["sku"]}
+                item_label_map = {r["id"]: ((str(r["sku"] or "").strip() + " · " + str(r["name"] or "").strip()) if r["sku"] else str(r["name"] or "")) for r in all_items_rows}
+                all_bins_rows = conn.execute("SELECT id, code, COALESCE(warehouse_id, '') AS warehouse_id FROM bins").fetchall()
+                bin_by_code = {str(r["code"] or "").strip().upper(): r["id"] for r in all_bins_rows if r["code"]}
+                bin_code_map = {r["id"]: str(r["code"] or "") for r in all_bins_rows}
+                bin_wh_map = {r["id"]: str(r["warehouse_id"] or "") for r in all_bins_rows}
+
+                prepared_lines = []
+                global_epc_seen = set()
+                all_epcs_list = []
+                total_receipt_qty = 0
+                for line in raw_lines:
+                    if not isinstance(line, dict):
+                        continue
+                    item_id = str(line.get("item_id") or "").strip()
+                    sku = str(line.get("sku") or "").strip().upper()
+                    if not item_id and sku:
+                        item_id = item_by_sku.get(sku, "")
+                    if not item_id:
+                        continue
+                    bin_id = str(line.get("bin_id") or "").strip()
+                    bin_code = str(line.get("bin_code") or "").strip().upper()
+                    if not bin_id and bin_code:
+                        bin_id = bin_by_code.get(bin_code, "")
+                    if not bin_code and bin_id:
+                        bin_code = bin_code_map.get(bin_id, "")
+                    wh_id = str(line.get("warehouse_id") or default_wh_id or "").strip()
+                    if not wh_id and bin_id:
+                        wh_id = bin_wh_map.get(bin_id, "")
+                    line_epcs = []
+                    line_epc_entries = []
+                    raw_epc_items = line.get("epc_items") or []
+                    for entry in raw_epc_items:
+                        if not isinstance(entry, dict):
+                            continue
+                        epc = str(entry.get("epc") or entry.get("rfid_epc") or "").strip().upper()
+                        if not epc or epc in global_epc_seen:
+                            continue
+                        qty = max(1, int(entry.get("quantity") or 1))
+                        is_bulk = 1 if (entry.get("is_bulk") in (True, 1, "1", "true", "TRUE") or qty > 1) else 0
+                        global_epc_seen.add(epc)
+                        line_epcs.append(epc)
+                        line_epc_entries.append({"epc": epc, "quantity": qty, "is_bulk": is_bulk})
+                        all_epcs_list.append(epc)
+                    if not line_epc_entries:
+                        continue
+                    line_qty = sum(e["quantity"] for e in line_epc_entries)
+                    total_receipt_qty += line_qty
+                    prepared_lines.append({
+                        "item_id": item_id,
+                        "sku": sku,
+                        "bin_id": bin_id,
+                        "bin_code": bin_code,
+                        "warehouse_id": wh_id or default_wh_id or "",
+                        "epcs": line_epcs,
+                        "epc_entries": line_epc_entries,
+                        "total_qty": line_qty,
+                    })
+
+                if not prepared_lines or not all_epcs_list:
+                    return self._send_json(200, {"success": False, "error": "Chưa có thẻ RFID nào để xác nhận nhập theo PO."})
+
+                existing_assets_map = {}
+                ph = ",".join("?" * len(all_epcs_list))
+                for er in conn.execute("SELECT rfid_epc, status, COALESCE(item_id, '') AS item_id, COALESCE(quantity, 1) AS quantity, COALESCE(is_bulk, 0) AS is_bulk FROM assets WHERE rfid_epc IN (" + ph + ")", all_epcs_list).fetchall():
+                    existing_assets_map[str(er["rfid_epc"] or "").upper()] = er
+                in_stock_epcs = []
+                conflict_item_epcs = []
+                for pl in prepared_lines:
+                    pl_item_id = pl["item_id"]
+                    for ent in pl["epc_entries"]:
+                        epc_val = ent["epc"]
+                        ex = existing_assets_map.get(epc_val)
+                        if not ex:
+                            continue
+                        ex_item = str(ex["item_id"] or "").strip()
+                        if ex_item and pl_item_id and ex_item != str(pl_item_id).strip():
+                            if epc_val not in conflict_item_epcs:
+                                conflict_item_epcs.append(epc_val)
+                            continue
+                        if str(ex["status"] or "").strip().upper() == "IN_STOCK" and ent["is_bulk"] == 0:
+                            if epc_val not in in_stock_epcs:
+                                in_stock_epcs.append(epc_val)
+                if conflict_item_epcs:
+                    preview = ", ".join(conflict_item_epcs[:5])
+                    return self._send_json(200, {"success": False, "error": "Thẻ RFID đã gắn với mặt hàng khác: " + preview})
+                if in_stock_epcs:
+                    preview = ", ".join(in_stock_epcs[:5])
+                    return self._send_json(200, {"success": False, "error": "Thẻ RFID đã có trong kho, không thể nhập lại: " + preview})
+
+                receipt_id = str(uuid.uuid4())
+                now = datetime.datetime.now().isoformat()
+                receipt_code = "PN-" + po_code + "-" + datetime.datetime.now().strftime("%H%M%S")
+                if conn.execute("SELECT id FROM inbound_receipts WHERE UPPER(code) = ?", (receipt_code.upper(),)).fetchone():
+                    receipt_code = receipt_code + "-" + receipt_id[:4].upper()
+                db_supplier_id = supplier_id or None
+
+                with conn:
+                    conn.execute("""
+                        INSERT INTO inbound_receipts (id, code, supplier_id, supplier_name, notes, total_items, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (receipt_id, receipt_code, db_supplier_id, supplier_name, notes, total_receipt_qty, now))
+                    for pl in prepared_lines:
+                        item_id = pl["item_id"]
+                        db_bin_id = pl["bin_id"] or None
+                        db_wh_id = pl["warehouse_id"] or default_wh_id or ""
+                        item_label = item_label_map.get(item_id, item_id)
+                        conn.execute("""
+                            INSERT INTO inbound_receipt_items (id, receipt_id, item_id, bin_id, bin_code, quantity, epcs_json)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, (str(uuid.uuid4()), receipt_id, item_id, db_bin_id, pl["bin_code"], pl["total_qty"], json.dumps(pl["epcs"], ensure_ascii=False)))
+                        for ent in pl["epc_entries"]:
+                            epc = ent["epc"]
+                            qty = ent["quantity"]
+                            is_bulk = ent["is_bulk"]
+                            asset_name = item_label + " #" + epc
+                            ex = existing_assets_map.get(epc)
+                            if ex:
+                                if is_bulk == 1 and str(ex["status"] or "").strip().upper() == "IN_STOCK":
+                                    conn.execute("""
+                                        UPDATE assets
+                                        SET item_id = ?, name = ?, warehouse_id = COALESCE(NULLIF(?, ''), warehouse_id),
+                                            bin_id = COALESCE(?, bin_id), quantity = COALESCE(quantity, 0) + ?, is_bulk = 1,
+                                            status = 'IN_STOCK', notes = ?, supplier_id = COALESCE(NULLIF(?, ''), supplier_id),
+                                            supplier_name = COALESCE(NULLIF(?, ''), supplier_name), inbound_receipt_id = ?,
+                                            inbound_receipt_code = ?, updated_at = ?
+                                        WHERE rfid_epc = ?
+                                    """, (item_id, asset_name, db_wh_id, db_bin_id, qty, notes, db_supplier_id, supplier_name, receipt_id, receipt_code, now, epc))
+                                else:
+                                    conn.execute("""
+                                        UPDATE assets
+                                        SET item_id = ?, name = ?, warehouse_id = COALESCE(NULLIF(?, ''), warehouse_id),
+                                            bin_id = ?, quantity = ?, is_bulk = ?, status = 'IN_STOCK', notes = ?,
+                                            supplier_id = COALESCE(NULLIF(?, ''), supplier_id),
+                                            supplier_name = COALESCE(NULLIF(?, ''), supplier_name), inbound_receipt_id = ?,
+                                            inbound_receipt_code = ?, updated_at = ?
+                                        WHERE rfid_epc = ?
+                                    """, (item_id, asset_name, db_wh_id, db_bin_id, qty, is_bulk, notes, db_supplier_id, supplier_name, receipt_id, receipt_code, now, epc))
+                            else:
+                                conn.execute("""
+                                    INSERT INTO assets (id, code, name, item_id, warehouse_id, bin_id, serial_number, rfid_epc, quantity, is_bulk, status, notes, supplier_id, supplier_name, inbound_receipt_id, inbound_receipt_code, cost_price, created_at, updated_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_STOCK', ?, ?, ?, ?, ?, 0, ?, ?)
+                                """, (str(uuid.uuid4()), epc, asset_name, item_id, db_wh_id, db_bin_id, epc, epc, qty, is_bulk, notes, db_supplier_id, supplier_name, receipt_id, receipt_code, now, now))
+
+                        po_line = po_by_item_id.get(item_id) or po_by_sku.get(pl["sku"])
+                        if po_line:
+                            try:
+                                prev_epcs = json.loads(po_line.get("received_epcs_json") or "[]")
+                            except Exception:
+                                prev_epcs = []
+                            merged_epcs = list(dict.fromkeys(prev_epcs + pl["epcs"]))
+                            new_rec_qty = int(po_line["received_qty"] or 0) + pl["total_qty"]
+                            po_line["received_qty"] = new_rec_qty
+                            po_line["received_epcs_json"] = json.dumps(merged_epcs, ensure_ascii=False)
+                            conn.execute(
+                                "UPDATE inbound_order_items SET received_qty = ?, received_epcs_json = ? WHERE id = ?",
+                                (new_rec_qty, po_line["received_epcs_json"], po_line["id"])
+                            )
+
+                    new_total_received = int(ord_row["total_received"] or 0) + total_receipt_qty
+                    total_req = int(ord_row["total_required"] or 0)
+                    new_status = "COMPLETED" if (total_req > 0 and new_total_received >= total_req) else "PROCESSING"
+                    conn.execute(
+                        "UPDATE inbound_orders SET total_received = ?, status = ? WHERE id = ?",
+                        (new_total_received, new_status, real_ord_id)
+                    )
+                return self._send_json(200, {
+                    "success": True,
+                    "receipt_id": receipt_id,
+                    "code": receipt_code,
+                    "po_code": po_code,
+                    "order_status": new_status,
+                    "total_items": total_receipt_qty,
+                    "total_received": new_total_received,
+                    "total_required": total_req,
+                })
+
             elif path == "/api/v1/inbound-receipts":
                 code = str(body.get("code") or "").strip().upper()
                 if not code:
@@ -1582,7 +1967,7 @@ class WmsHandler(BaseHTTPRequestHandler):
                 supplier_id = str(body.get("supplier_id") or "").strip()
                 supplier_name = str(body.get("supplier_name") or "").strip()
                 notes = str(body.get("notes") or "").strip()
-                default_wh_id = str(body.get("warehouse_id") or "").strip()
+                default_wh_id = str(body.get("warehouse_id") or "").strip() or get_default_warehouse_id(conn)
                 raw_lines = body.get("lines") or []
 
                 all_items_rows = conn.execute("SELECT id, sku, name FROM items").fetchall()
@@ -1713,7 +2098,7 @@ class WmsHandler(BaseHTTPRequestHandler):
                     for pl in prepared_lines:
                         item_id = pl["item_id"]
                         db_bin_id = pl["bin_id"] or None
-                        db_wh_id = pl["warehouse_id"] or None
+                        db_wh_id = pl["warehouse_id"] or default_wh_id or ""
                         item_label = item_label_map.get(item_id, item_id)
                         conn.execute("""
                             INSERT INTO inbound_receipt_items (id, receipt_id, item_id, bin_id, bin_code, quantity, epcs_json)
@@ -2464,7 +2849,7 @@ class WmsHandler(BaseHTTPRequestHandler):
 
             elif path == "/api/v1/accounts/sync-batch":
                 raw_items = body if isinstance(body, list) else (body.get("staff") or body.get("items") or [])
-                now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+                now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
                 existing_rows = conn.execute("SELECT id, username, full_name, external_id FROM accounts").fetchall()
                 by_ext = {str(r["external_id"]).strip(): r["id"] for r in existing_rows if r["external_id"]}
                 by_user = {str(r["username"]).strip().lower(): r["id"] for r in existing_rows if r["username"]}
@@ -2533,7 +2918,7 @@ class WmsHandler(BaseHTTPRequestHandler):
 
             elif path == "/api/v1/sales-orders/sync-batch":
                 raw_items = body if isinstance(body, list) else (body.get("items") or [])
-                now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+                now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
                 existing_rows = conn.execute("SELECT id, code FROM sales_orders").fetchall()
                 by_code = {str(r["code"]).strip().upper(): r["id"] for r in existing_rows if r["code"]}
                 acc_rows = conn.execute("SELECT id, username, full_name FROM accounts").fetchall()
@@ -2599,7 +2984,7 @@ class WmsHandler(BaseHTTPRequestHandler):
 
             elif path == "/api/v1/sales-returns/sync-batch":
                 raw_items = body if isinstance(body, list) else (body.get("items") or [])
-                now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+                now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
                 existing_rows = conn.execute("SELECT id, code FROM sales_returns").fetchall()
                 by_code = {str(r["code"]).strip().upper(): r["id"] for r in existing_rows if r["code"]}
                 synced = 0
@@ -2644,6 +3029,9 @@ class WmsHandler(BaseHTTPRequestHandler):
 
             else:
                 return self._send_json(404, {"error": "Not found", "path": path})
+        except Exception as ex:
+            traceback.print_exc()
+            return self._send_json(500, {"success": False, "error": str(ex)})
         finally:
             conn.close()
 

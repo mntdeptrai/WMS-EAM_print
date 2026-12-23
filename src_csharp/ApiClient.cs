@@ -336,6 +336,43 @@ namespace WmsNative
             return !string.IsNullOrEmpty(res);
         }
 
+        public List<Dictionary<string, object>> GetInboundOrders()
+        {
+            var res = Request("GET", "/inbound-orders");
+            if (string.IsNullOrEmpty(res)) return new List<Dictionary<string, object>>();
+            return ExtractList(res);
+        }
+
+        public bool CreateInboundOrder(string code, string supplierId, string supplierName, string notes, List<Dictionary<string, object>> items, out string poCode, out int totalRequired, out string error)
+        {
+            poCode = null;
+            totalRequired = 0;
+            var payload = new Dictionary<string, object>
+            {
+                { "code", code ?? "" },
+                { "supplier_id", supplierId ?? "" },
+                { "supplier_name", supplierName ?? "" },
+                { "notes", notes ?? "" },
+                { "items", items ?? new List<Dictionary<string, object>>() }
+            };
+            var res = Request("POST", "/inbound-orders", payload);
+            Dictionary<string, object> data;
+            if (!TryParseSuccess(res, out data, out error)) return false;
+            if (data != null)
+            {
+                if (data.ContainsKey("code") && data["code"] != null) poCode = Convert.ToString(data["code"]);
+                if (data.ContainsKey("total_required") && data["total_required"] != null) int.TryParse(Convert.ToString(data["total_required"]), out totalRequired);
+            }
+            return true;
+        }
+
+        public bool DeleteInboundOrder(string id, out string error)
+        {
+            var res = Request("DELETE", "/inbound-orders/" + Uri.EscapeDataString(id));
+            Dictionary<string, object> data;
+            return TryParseSuccess(res, out data, out error);
+        }
+
         public List<Dictionary<string, object>> GetInboundReceipts()
         {
             var res = Request("GET", "/inbound-receipts");

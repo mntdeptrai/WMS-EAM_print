@@ -12,9 +12,131 @@ namespace WmsNative
     {
         public static List<Dictionary<string, object>> LoadFromFile(string filePath)
         {
+            return MapRowsToItems(ReadRawRows(filePath));
+        }
+
+        public static List<Dictionary<string, object>> LoadPoFromFile(string filePath, out string poCode, out string supplierName)
+        {
+            poCode = "";
+            supplierName = "";
+            var rows = ReadRawRows(filePath);
+            var items = new List<Dictionary<string, object>>();
+            if (rows.Count == 0) return items;
+
+            int poCol = -1;
+            int skuCol = -1;
+            int nameCol = -1;
+            int qtyCol = -1;
+            int epcCol = -1;
+            int supplierCol = -1;
+            int startRow = 0;
+
+            var header = rows[0];
+            bool hasHeader = false;
+            for (int i = 0; i < header.Count; i++)
+            {
+                var h = CleanHeader(header[i]);
+                if (string.IsNullOrEmpty(h)) continue;
+                if (h == "po" || h.Contains("mapo") || h.Contains("madon") || h.Contains("orderno") || h.Contains("pono") || h.Contains("sophieu"))
+                {
+                    poCol = i;
+                    hasHeader = true;
+                }
+                else if (IsSkuHeader(h) || h.Contains("barcode") || h.Contains("mavach") || h.Contains("itemcode") || h.Contains("productcode"))
+                {
+                    skuCol = i;
+                    hasHeader = true;
+                }
+                else if (IsNameHeader(h) || h.Contains("tenhang") || h.Contains("productname"))
+                {
+                    nameCol = i;
+                    hasHeader = true;
+                }
+                else if (h == "sl" || h == "qty" || h.Contains("soluong") || h.Contains("quantity") || h.Contains("required"))
+                {
+                    qtyCol = i;
+                    hasHeader = true;
+                }
+                else if (h == "epc" || h.Contains("rfid") || h.Contains("maepc") || h == "serial" || h.Contains("serialnumber"))
+                {
+                    epcCol = i;
+                    hasHeader = true;
+                }
+                else if (h.Contains("ncc") || h.Contains("nhacungcap") || h.Contains("supplier") || h.Contains("vendor"))
+                {
+                    supplierCol = i;
+                    hasHeader = true;
+                }
+            }
+
+            if (hasHeader) startRow = 1;
+            if (skuCol < 0) skuCol = 0;
+            if (nameCol < 0 && header.Count > 1 && qtyCol != 1) nameCol = 1;
+            if (qtyCol < 0 && header.Count > 2) qtyCol = 2;
+
+            var merged = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+            for (int r = startRow; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                if (poCol >= 0 && string.IsNullOrEmpty(poCode))
+                {
+                    string pv = GetCell(row, poCol).Trim();
+                    if (!string.IsNullOrEmpty(pv)) poCode = pv.ToUpperInvariant();
+                }
+                if (supplierCol >= 0 && string.IsNullOrEmpty(supplierName))
+                {
+                    string sv = GetCell(row, supplierCol).Trim();
+                    if (!string.IsNullOrEmpty(sv)) supplierName = sv;
+                }
+                string sku = GetCell(row, skuCol).Trim();
+                if (string.IsNullOrEmpty(sku)) continue;
+                string name = nameCol >= 0 ? GetCell(row, nameCol).Trim() : "";
+                string epc = epcCol >= 0 ? GetCell(row, epcCol).Replace(" ", "").Trim().ToUpperInvariant() : "";
+                int qty = 1;
+                if (qtyCol >= 0)
+                {
+                    string qRaw = GetCell(row, qtyCol).Trim().Replace(",", "").Replace(".", "");
+                    int parsed;
+                    if (int.TryParse(qRaw, out parsed) && parsed > 0) qty = parsed;
+                }
+
+                Dictionary<string, object> entry;
+                if (!merged.TryGetValue(sku, out entry))
+                {
+                    order.Add(sku);
+                    var epcList = new List<string>();
+                    if (!string.IsNullOrEmpty(epc)) epcList.Add(epc);
+                    entry = new Dictionary<string, object>
+                    {
+                        { "sku", sku },
+                        { "name", name },
+                        { "required_qty", qty },
+                        { "expected_epcs", epcList }
+                    };
+                    merged[sku] = entry;
+                }
+                else
+                {
+                    entry["required_qty"] = ((int)entry["required_qty"]) + qty;
+                    if (string.IsNullOrEmpty((string)entry["name"]) && !string.IsNullOrEmpty(name)) entry["name"] = name;
+                    if (!string.IsNullOrEmpty(epc))
+                    {
+                        var epcList = (List<string>)entry["expected_epcs"];
+                        if (!epcList.Contains(epc)) epcList.Add(epc);
+                    }
+                }
+            }
+
+            for (int i = 0; i < order.Count; i++) items.Add(merged[order[i]]);
+            return items;
+        }
+
+        private static List<List<string>> ReadRawRows(string filePath)
+        {
             var ext = Path.GetExtension(filePath ?? "").ToLower();
-            if (ext == ".csv") return LoadFromCsv(filePath);
-            if (ext == ".xlsx") return LoadFromXlsx(filePath);
+            if (ext == ".csv") return LoadCsvRawRows(filePath);
+            if (ext == ".xlsx") return LoadXlsxRawRows(filePath);
             throw new NotSupportedException("Định dạng tệp không được hỗ trợ: " + ext);
         }
 
@@ -34,7 +156,7 @@ namespace WmsNative
             File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(true));
         }
 
-        private static List<Dictionary<string, object>> LoadFromCsv(string filePath)
+        private static List<List<string>> LoadCsvRawRows(string filePath)
         {
             var rows = new List<List<string>>();
             using (var reader = new StreamReader(filePath, Encoding.UTF8, true))
@@ -46,7 +168,7 @@ namespace WmsNative
                     rows.Add(ParseCsvLine(line));
                 }
             }
-            return MapRowsToItems(rows);
+            return rows;
         }
 
         private static List<string> ParseCsvLine(string line)
@@ -87,7 +209,7 @@ namespace WmsNative
             return result;
         }
 
-        private static List<Dictionary<string, object>> LoadFromXlsx(string filePath)
+        private static List<List<string>> LoadXlsxRawRows(string filePath)
         {
             var sharedStrings = new List<string>();
             var rows = new List<List<string>>();
@@ -186,7 +308,7 @@ namespace WmsNative
                 }
             }
 
-            return MapRowsToItems(rows);
+            return rows;
         }
 
         private static string ReadSharedString(XmlReader reader)

@@ -4,6 +4,42 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+final HttpClient _sharedLanHttpClient = HttpClient()
+  ..connectionTimeout = const Duration(seconds: 4)
+  ..idleTimeout = const Duration(seconds: 30)
+  ..maxConnectionsPerHost = 6;
+
+void _syncServerIpControllers(
+  String url,
+  TextEditingController hostCtrl,
+  TextEditingController portCtrl,
+) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) {
+    hostCtrl.text = '';
+    return;
+  }
+  try {
+    final uri = Uri.parse(trimmed);
+    if (uri.host.isNotEmpty) {
+      hostCtrl.text = uri.host;
+      portCtrl.text = (uri.hasPort ? uri.port : 3000).toString();
+    }
+  } catch (_) {}
+}
+
+String _buildServerApiUrl(String rawHost, String rawPort) {
+  final hostInput = rawHost.trim();
+  final portInput = rawPort.trim().isEmpty ? '3000' : rawPort.trim();
+  if (hostInput.isEmpty) return '';
+  if (hostInput.startsWith('http://') || hostInput.startsWith('https://')) {
+    final clean = hostInput.endsWith('/') ? hostInput.substring(0, hostInput.length - 1) : hostInput;
+    return clean.endsWith('/api/v1') ? clean : '$clean/api/v1';
+  }
+  if (hostInput.contains(':')) return 'http://$hostInput/api/v1';
+  return 'http://$hostInput:$portInput/api/v1';
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -50,30 +86,29 @@ class OnlineLicenseClient {
   static const String baseUrl = 'https://nhatminh.tech/api/v1';
   static const String defaultProductCode = 'WMS_DESKTOP';
   static const String appVersion = '1.0.0';
+  static final HttpClient _licenseHttpClient = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 8)
+    ..idleTimeout = const Duration(seconds: 30)
+    ..maxConnectionsPerHost = 4;
 
   static Future<Map<String, dynamic>> postJson(
     String path,
     Map<String, dynamic> body, {
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-    try {
-      final req = await client.postUrl(Uri.parse('$baseUrl$path'));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode(body));
-      final resp = await req.close().timeout(timeout);
-      final rawBody = await resp.transform(utf8.decoder).join();
-      final decoded = rawBody.trim().isEmpty ? <String, dynamic>{} : jsonDecode(rawBody);
-      if (decoded is Map<String, dynamic>) {
-        return {'_httpStatus': resp.statusCode, ...decoded};
-      }
-      if (decoded is Map) {
-        return {'_httpStatus': resp.statusCode, ...Map<String, dynamic>.from(decoded)};
-      }
-      return {'_httpStatus': resp.statusCode, 'valid': false, 'message': 'Phản hồi không hợp lệ'};
-    } finally {
-      client.close(force: true);
+    final req = await _licenseHttpClient.postUrl(Uri.parse('$baseUrl$path'));
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close().timeout(timeout);
+    final rawBody = await resp.transform(utf8.decoder).join();
+    final decoded = rawBody.trim().isEmpty ? <String, dynamic>{} : jsonDecode(rawBody);
+    if (decoded is Map<String, dynamic>) {
+      return {'_httpStatus': resp.statusCode, ...decoded};
     }
+    if (decoded is Map) {
+      return {'_httpStatus': resp.statusCode, ...Map<String, dynamic>.from(decoded)};
+    }
+    return {'_httpStatus': resp.statusCode, 'valid': false, 'message': 'Phản hồi không hợp lệ'};
   }
 
   static Future<Map<String, dynamic>> activateByKey({
@@ -156,16 +191,13 @@ class OnlineLicenseClient {
   }
 
   static Future<bool> checkHealth() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
-      final req = await client.getUrl(Uri.parse('$baseUrl/health'));
+      final req = await _licenseHttpClient.getUrl(Uri.parse('$baseUrl/health'));
       final resp = await req.close().timeout(const Duration(seconds: 6));
       await resp.drain<void>();
       return resp.statusCode == 200;
     } catch (_) {
       return false;
-    } finally {
-      client.close(force: true);
     }
   }
 
@@ -254,7 +286,7 @@ class _Utouch2WmsAppState extends State<Utouch2WmsApp> {
   static const MethodChannel _triggerChannel = MethodChannel('com.kholocal.pda/trigger');
   Map<String, dynamic>? _account;
   Map<String, dynamic> _licenseInfo = const {'code': -1, 'deviceId': ''};
-  String _serverUrl = 'http://192.168.1.168:3000/api/v1';
+  String _serverUrl = '';
   bool _ready = false;
 
   @override
@@ -919,7 +951,7 @@ class _LoginPdaScreenState extends State<LoginPdaScreen> {
   late final FocusNode _passwordFocus;
   late final FocusNode _fullNameFocus;
 
-  String _serverUrl = 'http://192.168.1.168:3000/api/v1';
+  String _serverUrl = '';
   bool _obscurePassword = true;
   bool _isLoading = false;
   bool _isCheckingServer = false;
@@ -935,13 +967,11 @@ class _LoginPdaScreenState extends State<LoginPdaScreen> {
   @override
   void initState() {
     super.initState();
-    _serverUrl = widget.initialServerUrl.trim().isNotEmpty
-        ? widget.initialServerUrl.trim()
-        : 'http://192.168.1.168:3000/api/v1';
+    _serverUrl = widget.initialServerUrl.trim();
     _usernameController = TextEditingController();
     _passwordController = TextEditingController();
     _fullNameController = TextEditingController();
-    _ipHostController = TextEditingController(text: '192.168.1.168');
+    _ipHostController = TextEditingController();
     _ipPortController = TextEditingController(text: '3000');
     _syncIpControllersFromUrl(_serverUrl);
     _usernameFocus = FocusNode();
@@ -970,59 +1000,40 @@ class _LoginPdaScreenState extends State<LoginPdaScreen> {
     super.dispose();
   }
 
-  void _syncIpControllersFromUrl(String url) {
-    try {
-      final uri = Uri.parse(url.trim());
-      if (uri.host.isNotEmpty) {
-        _ipHostController.text = uri.host;
-        _ipPortController.text = (uri.hasPort ? uri.port : 3000).toString();
-      }
-    } catch (_) {}
-  }
+  void _syncIpControllersFromUrl(String url) =>
+      _syncServerIpControllers(url, _ipHostController, _ipPortController);
 
-  String _buildServerUrlFromInputs(String rawHost, String rawPort) {
-    final hostInput = rawHost.trim();
-    final portInput = rawPort.trim().isEmpty ? '3000' : rawPort.trim();
-    if (hostInput.isEmpty) return 'http://192.168.1.168:$portInput/api/v1';
-    if (hostInput.startsWith('http://') || hostInput.startsWith('https://')) {
-      final clean = hostInput.endsWith('/') ? hostInput.substring(0, hostInput.length - 1) : hostInput;
-      return clean.endsWith('/api/v1') ? clean : '$clean/api/v1';
-    }
-    if (hostInput.contains(':')) return 'http://$hostInput/api/v1';
-    return 'http://$hostInput:$portInput/api/v1';
-  }
+  String _buildServerUrlFromInputs(String rawHost, String rawPort) =>
+      _buildServerApiUrl(rawHost, rawPort);
 
   Future<dynamic> _apiGet(String endpoint) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    if (_serverUrl.trim().isEmpty) return null;
     try {
-      final request = await client.getUrl(Uri.parse('$_serverUrl$endpoint'));
+      final request = await _sharedLanHttpClient.getUrl(Uri.parse('$_serverUrl$endpoint'));
+      request.persistentConnection = false;
       final response = await request.close().timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         final text = await response.transform(utf8.decoder).join();
         return jsonDecode(text);
       }
-    } catch (_) {
-    } finally {
-      client.close();
-    }
+      await response.drain<void>();
+    } catch (_) {}
     return null;
   }
 
   Future<dynamic> _apiPost(String endpoint, dynamic body) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    if (_serverUrl.trim().isEmpty) return null;
     try {
-      final request = await client.postUrl(Uri.parse('$_serverUrl$endpoint'));
+      final request = await _sharedLanHttpClient.postUrl(Uri.parse('$_serverUrl$endpoint'));
+      request.persistentConnection = false;
       final payloadBytes = utf8.encode(jsonEncode(body));
       request.headers.contentType = ContentType.json;
       request.contentLength = payloadBytes.length;
       request.add(payloadBytes);
-      final response = await request.close().timeout(const Duration(seconds: 6));
+      final response = await request.close().timeout(const Duration(seconds: 10));
       final text = await response.transform(utf8.decoder).join();
       return jsonDecode(text);
-    } catch (_) {
-    } finally {
-      client.close();
-    }
+    } catch (_) {}
     return null;
   }
 
@@ -1057,6 +1068,16 @@ class _LoginPdaScreenState extends State<LoginPdaScreen> {
 
   Future<void> _saveAndTestServerUrl() async {
     final newUrl = _buildServerUrlFromInputs(_ipHostController.text, _ipPortController.text);
+    if (newUrl.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Vui lòng nhập địa chỉ IP máy chủ.', style: TextStyle(fontWeight: FontWeight.w700)),
+          backgroundColor: AppTokens.danger,
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     setState(() {
       _serverUrl = newUrl;
       _syncIpControllersFromUrl(newUrl);
@@ -1492,7 +1513,6 @@ class _LoginPdaScreenState extends State<LoginPdaScreen> {
                                           ),
                                           decoration: const InputDecoration(
                                             labelText: 'IP máy chủ',
-                                            hintText: '192.168.1.168',
                                             isDense: true,
                                             contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                           ),
@@ -1702,7 +1722,7 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
   static const MethodChannel _triggerChannel = MethodChannel('com.kholocal.pda/trigger');
 
   int _currentIndex = 0;
-  String _serverUrl = 'http://192.168.1.168:3000/api/v1';
+  String _serverUrl = '';
   bool _isConnected = false;
   bool _syncingLicense = false;
   int _rfPowerDbm = 30;
@@ -1718,6 +1738,8 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
   Map<String, dynamic>? _selectedItem;
   final List<Map<String, dynamic>> _suppliersList = [];
   Map<String, dynamic>? _selectedSupplier;
+  final List<Map<String, dynamic>> _inboundOrdersList = [];
+  Map<String, dynamic>? _selectedInboundPo;
 
   final List<Map<String, dynamic>> _pendingInboundTags = [];
   final Set<String> _pendingInboundEpcSet = {};
@@ -1775,7 +1797,7 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
     if (widget.initialServerUrl != null && widget.initialServerUrl!.trim().isNotEmpty) {
       _serverUrl = widget.initialServerUrl!.trim();
     }
-    _ipHostController = TextEditingController(text: '192.168.1.168');
+    _ipHostController = TextEditingController();
     _ipPortController = TextEditingController(text: '3000');
     _searchController = TextEditingController();
     _syncIpControllersFromUrl(_serverUrl);
@@ -1814,27 +1836,11 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
     super.dispose();
   }
 
-  void _syncIpControllersFromUrl(String url) {
-    try {
-      final uri = Uri.parse(url.trim());
-      if (uri.host.isNotEmpty) {
-        _ipHostController.text = uri.host;
-        _ipPortController.text = (uri.hasPort ? uri.port : 3000).toString();
-      }
-    } catch (_) {}
-  }
+  void _syncIpControllersFromUrl(String url) =>
+      _syncServerIpControllers(url, _ipHostController, _ipPortController);
 
-  String _buildServerUrlFromInputs(String rawHost, String rawPort) {
-    final hostInput = rawHost.trim();
-    final portInput = rawPort.trim().isEmpty ? '3000' : rawPort.trim();
-    if (hostInput.isEmpty) return 'http://192.168.1.168:$portInput/api/v1';
-    if (hostInput.startsWith('http://') || hostInput.startsWith('https://')) {
-      final clean = hostInput.endsWith('/') ? hostInput.substring(0, hostInput.length - 1) : hostInput;
-      return clean.endsWith('/api/v1') ? clean : '$clean/api/v1';
-    }
-    if (hostInput.contains(':')) return 'http://$hostInput/api/v1';
-    return 'http://$hostInput:$portInput/api/v1';
-  }
+  String _buildServerUrlFromInputs(String rawHost, String rawPort) =>
+      _buildServerApiUrl(rawHost, rawPort);
 
   Future<void> _detectDeviceModel() async {
     try {
@@ -1880,6 +1886,10 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
 
   Future<void> _saveSettingsAndConnect() async {
     final newUrl = _buildServerUrlFromInputs(_ipHostController.text, _ipPortController.text);
+    if (newUrl.isEmpty) {
+      _showToast('Vui lòng nhập địa chỉ IP máy chủ');
+      return;
+    }
     setState(() {
       _serverUrl = newUrl;
       _syncIpControllersFromUrl(newUrl);
@@ -1944,9 +1954,10 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
   }
 
   Future<dynamic> _apiGet(String endpoint) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    if (_serverUrl.trim().isEmpty) return null;
     try {
-      final request = await client.getUrl(Uri.parse('$_serverUrl$endpoint'));
+      final request = await _sharedLanHttpClient.getUrl(Uri.parse('$_serverUrl$endpoint'));
+      request.persistentConnection = false;
       final response = await request.close().timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         final text = await response.transform(utf8.decoder).join();
@@ -1955,34 +1966,38 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
         }
         return jsonDecode(text);
       }
-    } catch (_) {
-    } finally {
-      client.close();
-    }
+      await response.drain<void>();
+    } catch (_) {}
     return null;
   }
 
   Future<dynamic> _apiPost(String endpoint, dynamic body) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    if (_serverUrl.trim().isEmpty) {
+      return <String, dynamic>{'error': 'Chưa cấu hình địa chỉ IP máy chủ'};
+    }
     try {
-      final request = await client.postUrl(Uri.parse('$_serverUrl$endpoint'));
+      final request = await _sharedLanHttpClient.postUrl(Uri.parse('$_serverUrl$endpoint'));
+      request.persistentConnection = false;
       final payloadBytes = utf8.encode(jsonEncode(body));
       request.headers.contentType = ContentType.json;
       request.contentLength = payloadBytes.length;
       request.add(payloadBytes);
-      final response = await request.close().timeout(const Duration(seconds: 5));
+      final response = await request.close().timeout(const Duration(seconds: 15));
+      final text = await response.transform(utf8.decoder).join();
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final text = await response.transform(utf8.decoder).join();
         if (!_isConnected && mounted) {
           setState(() => _isConnected = true);
         }
-        return jsonDecode(text);
+        return text.trim().isEmpty ? <String, dynamic>{'status': 'ok'} : jsonDecode(text);
       }
-    } catch (_) {
-    } finally {
-      client.close();
+      if (text.trim().isNotEmpty) {
+        final decoded = jsonDecode(text);
+        if (decoded is Map) return decoded;
+      }
+      return <String, dynamic>{'error': 'Máy chủ báo lỗi HTTP ${response.statusCode}'};
+    } catch (e) {
+      return <String, dynamic>{'error': 'Lỗi kết nối máy chủ: $e'};
     }
-    return null;
   }
 
   Future<void> _checkServerConnection() async {
@@ -2065,6 +2080,23 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
       });
     }
 
+    final poRes = await _apiGet('/inbound-orders');
+    if (poRes != null && poRes['data'] is List && mounted) {
+      final pendingPos = List<Map<String, dynamic>>.from(poRes['data'])
+          .where((p) => (p['status']?.toString() ?? 'PENDING').toUpperCase() != 'COMPLETED')
+          .toList();
+      setState(() {
+        final prevPoId = _selectedInboundPo?['id']?.toString() ?? '';
+        _inboundOrdersList
+          ..clear()
+          ..addAll(pendingPos);
+        if (prevPoId.isNotEmpty) {
+          final found = _inboundOrdersList.where((p) => (p['id']?.toString() ?? '') == prevPoId).toList();
+          _selectedInboundPo = found.isNotEmpty ? found.first : null;
+        }
+      });
+    }
+
     final gdnRes = await _apiGet('/goods-deliveries');
     if (gdnRes != null && gdnRes['data'] is List && mounted) {
       final pendingGdns = List<Map<String, dynamic>>.from(gdnRes['data'])
@@ -2120,6 +2152,19 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
     } else if (call.method == 'onBarcodeScanned') {
       final bc = call.arguments?['barcode']?.toString();
       if (bc != null && bc.isNotEmpty) _processIncomingEpc(bc, fromUhf: false);
+    } else if (call.method == 'onTagsBatch') {
+      if (!_isTriggerActive) return;
+      final args = call.arguments;
+      if (args is List) {
+        for (final item in args) {
+          if (item is Map) {
+            final epc = item['epc']?.toString();
+            final rawRssi = item['rssi'];
+            final rssi = rawRssi is num ? rawRssi.toInt() : int.tryParse(rawRssi?.toString() ?? '');
+            if (epc != null && epc.isNotEmpty) _processIncomingEpc(epc, rssi: rssi, fromUhf: true);
+          }
+        }
+      }
     } else if (call.method == 'onTagScanned') {
       if (!_isTriggerActive) return;
       final epc = call.arguments?['epc']?.toString();
@@ -2694,29 +2739,43 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
 
     final tagCount = _pendingInboundTags.length;
     final staffLabel = _accountFullName.trim();
-    final res = await _apiPost('/inbound-receipts', {
+    final activePo = _selectedInboundPo;
+    final String endpoint = activePo != null
+        ? '/inbound-orders/${Uri.encodeComponent(activePo['id'].toString())}/receive'
+        : '/inbound-receipts';
+    final res = await _apiPost(endpoint, {
       'code': '',
-      'supplier_id': _selectedSupplier?['id']?.toString() ?? '',
-      'supplier_name': _selectedSupplier?['name']?.toString() ?? '',
-      'notes': staffLabel.isNotEmpty ? 'Nhập kho từ PDA · $staffLabel' : 'Nhập kho từ PDA',
+      'supplier_id': _selectedSupplier?['id']?.toString() ?? (activePo?['supplier_id']?.toString() ?? ''),
+      'supplier_name': _selectedSupplier?['name']?.toString() ?? (activePo?['supplier_name']?.toString() ?? ''),
+      'notes': staffLabel.isNotEmpty
+          ? (activePo != null ? 'Nhập PO ${activePo['code']} từ PDA · $staffLabel' : 'Nhập kho từ PDA · $staffLabel')
+          : (activePo != null ? 'Nhập PO ${activePo['code']} từ PDA' : 'Nhập kho từ PDA'),
       'lines': lineGroups.values.toList(),
     });
     if (res != null && (res['success'] == true || res['status'] == 'ok')) {
       final receiptCode = res['code']?.toString() ?? '';
       final totalItems = (res['total_items'] as num?)?.toInt() ?? tagCount;
+      final poStatus = res['order_status']?.toString().toUpperCase() ?? '';
       setState(() {
         _pendingInboundTags.clear();
         _pendingInboundEpcSet.clear();
         _inboundRejectedEpcs.clear();
+        if (poStatus == 'COMPLETED') {
+          _selectedInboundPo = null;
+        }
       });
       _triggerChannel.invokeMethod('clearTagCache');
       await _loadInitialData();
       _showToast(
-        receiptCode.isNotEmpty
-            ? 'Đã nhập phiếu $receiptCode ($totalItems SP)'
-            : (binCode.isEmpty
-                ? 'Đã nhập kho $totalItems SP (không gán ô kệ)'
-                : 'Đã nhập kho $totalItems SP vào ô $binCode'),
+        activePo != null
+            ? (poStatus == 'COMPLETED'
+                ? 'Hoàn tất PO ${activePo['code']} ($totalItems SP)'
+                : 'Đã nhập $totalItems SP cho PO ${activePo['code']}')
+            : (receiptCode.isNotEmpty
+                ? 'Đã nhập phiếu $receiptCode ($totalItems SP)'
+                : (binCode.isEmpty
+                    ? 'Đã nhập kho $totalItems SP (không gán ô kệ)'
+                    : 'Đã nhập kho $totalItems SP vào ô $binCode')),
       );
     } else {
       final errMsg = (res is Map ? res['error']?.toString() : null) ?? '';
@@ -3821,6 +3880,108 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
                       const SizedBox(
                         width: 68,
                         child: Text(
+                          'Đơn PO',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTokens.textSecondary,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Container(
+                          height: 42,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: _fieldBoxDecoration(),
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 22, color: AppTokens.textMain),
+                              value: _selectedInboundPo != null &&
+                                      _inboundOrdersList.any((p) => p['id'] == _selectedInboundPo!['id'])
+                                  ? _selectedInboundPo!['id']?.toString()
+                                  : '',
+                              items: [
+                                const DropdownMenuItem<String>(
+                                  value: '',
+                                  child: Text(
+                                    'Nhập tự do (không theo PO)',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTokens.textHint,
+                                    ),
+                                  ),
+                                ),
+                                ..._inboundOrdersList.map((po) {
+                                  final id = po['id']?.toString() ?? '';
+                                  final poCode = po['code']?.toString() ?? '';
+                                  final rec = (po['total_received'] as num?)?.toInt() ?? 0;
+                                  final req = (po['total_required'] as num?)?.toInt() ?? 0;
+                                  return DropdownMenuItem<String>(
+                                    value: id,
+                                    child: Text(
+                                      '$poCode ($rec/$req SP)',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppTokens.primaryDark,
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
+                              onChanged: (val) {
+                                setState(() {
+                                  if (val == null || val.isEmpty) {
+                                    _selectedInboundPo = null;
+                                  } else {
+                                    final found = _inboundOrdersList.where((p) => p['id']?.toString() == val).toList();
+                                    _selectedInboundPo = found.isNotEmpty ? found.first : null;
+                                    final poItems = (_selectedInboundPo?['items'] as List?) ?? [];
+                                    if (poItems.isNotEmpty) {
+                                      final firstUnfinished = poItems.firstWhere(
+                                        (pi) => ((pi['received_qty'] as num?)?.toInt() ?? 0) < ((pi['required_qty'] as num?)?.toInt() ?? 1),
+                                        orElse: () => poItems.first,
+                                      );
+                                      final targetSku = (firstUnfinished['sku']?.toString() ?? '').trim().toUpperCase();
+                                      final matched = _itemsList.where((it) => (it['sku']?.toString() ?? '').trim().toUpperCase() == targetSku).toList();
+                                      if (matched.isNotEmpty) _selectedItem = matched.first;
+                                    }
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        height: 42,
+                        width: 42,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            side: const BorderSide(color: AppTokens.border, width: 1.2),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          onPressed: () async {
+                            await _loadInitialData();
+                            _showToast('Đã tải ${_inboundOrdersList.length} đơn PO chờ nhập');
+                          },
+                          child: const Icon(Icons.refresh_rounded, size: 20, color: AppTokens.textMain),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const SizedBox(
+                        width: 68,
+                        child: Text(
                           'Ô kệ',
                           style: TextStyle(
                             fontSize: 13.5,
@@ -3973,15 +4134,23 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
                     child: Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            'Thẻ đã quét (${_pendingInboundTags.length})',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: AppTokens.textMain,
-                            ),
+                          child: Builder(
+                            builder: (_) {
+                              final totalQty = _pendingInboundTags.fold<int>(
+                                0,
+                                (sum, t) => sum + ((t['quantity'] as int?) ?? 1),
+                              );
+                              return Text(
+                                'Sản phẩm đã quét ($totalQty)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppTokens.textMain,
+                                ),
+                              );
+                            },
                           ),
                         ),
                         if (_pendingInboundTags.isNotEmpty)
@@ -4041,112 +4210,235 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
                       ),
                     ),
                   Expanded(
-                    child: _pendingInboundTags.isEmpty
-                        ? _buildEmptyScanPrompt(_inboundIsBulkMode ? 'Bóp cò để bật quét Barcode trên thùng hàng' : 'Giữ cò súng để đọc thẻ RFID')
-                        : ListView.separated(
-                            itemCount: _pendingInboundTags.length,
-                            separatorBuilder: (_, _) => const Divider(height: 1, thickness: 1, color: AppTokens.border),
-                            itemBuilder: (ctx, idx) {
-                              final tag = _pendingInboundTags[idx];
-                              final epc = tag['epc']?.toString() ?? '';
-                              final sku = tag['sku']?.toString() ?? '';
-                              final name = tag['name']?.toString() ?? '';
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      constraints: const BoxConstraints(minWidth: 28),
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: AppTokens.surfaceHeader,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: Text(
-                                        '${_pendingInboundTags.length - idx}',
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: AppTokens.textSecondary,
-                                          fontFamily: 'monospace',
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                    child: _selectedInboundPo != null
+                        ? Builder(
+                            builder: (_) {
+                              final poItems = (_selectedInboundPo!['items'] as List?) ?? [];
+                              if (poItems.isEmpty) {
+                                return _buildEmptyScanPrompt('Đơn PO chưa có dòng sản phẩm nào');
+                              }
+                              final pendingBySku = <String, int>{};
+                              for (final t in _pendingInboundTags) {
+                                final s = (t['sku']?.toString() ?? '').trim().toUpperCase();
+                                if (s.isNotEmpty) {
+                                  pendingBySku[s] = (pendingBySku[s] ?? 0) + ((t['quantity'] as int?) ?? 1);
+                                }
+                              }
+                              return ListView.separated(
+                                itemCount: poItems.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1, thickness: 1, color: AppTokens.border),
+                                itemBuilder: (ctx, idx) {
+                                  final pi = poItems[idx] as Map;
+                                  final sku = (pi['sku']?.toString() ?? '').trim();
+                                  final skuKey = sku.toUpperCase();
+                                  final name = (pi['name']?.toString() ?? '').trim();
+                                  final req = (pi['required_qty'] as num?)?.toInt() ?? 1;
+                                  final prevRec = (pi['received_qty'] as num?)?.toInt() ?? 0;
+                                  final curScan = pendingBySku[skuKey] ?? 0;
+                                  final totalGot = prevRec + curScan;
+                                  final isSelected = (_selectedItem?['sku']?.toString() ?? '').trim().toUpperCase() == skuKey;
+                                  final isOver = totalGot > req;
+                                  final isDone = totalGot == req;
+                                  final fg = isOver
+                                      ? AppTokens.danger
+                                      : (isDone ? AppTokens.success : AppTokens.primary);
+                                  final bg = isOver
+                                      ? AppTokens.dangerLight
+                                      : (isDone ? AppTokens.successLight : AppTokens.primaryLight);
+                                  return InkWell(
+                                    onTap: () {
+                                      final matched = _itemsList.where((it) => (it['sku']?.toString() ?? '').trim().toUpperCase() == skuKey).toList();
+                                      if (matched.isNotEmpty) {
+                                        setState(() => _selectedItem = matched.first);
+                                      }
+                                    },
+                                    child: Container(
+                                      color: isSelected ? AppTokens.primaryLight.withValues(alpha: 0.35) : Colors.transparent,
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                      child: Row(
                                         children: [
-                                          Text(
-                                            _formatEpc(epc),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 14,
-                                              fontFamily: 'monospace',
-                                              fontWeight: FontWeight.w800,
-                                              color: AppTokens.textMain,
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  name.isNotEmpty ? name : sku,
+                                                  maxLines: 2,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: AppTokens.textMain,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  isSelected ? 'SKU: $sku · Đang chọn quét' : 'SKU: $sku · Chạm để chọn',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: isSelected ? AppTokens.primary : AppTokens.textHint,
+                                                  ),
+                                                ),
+                                              ],
                                             ),
                                           ),
-                                          if (sku.isNotEmpty || name.isNotEmpty)
-                                            Text(
-                                              name.isNotEmpty ? '$sku · $name' : sku,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: AppTokens.textHint,
-                                              ),
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: bg,
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(color: fg.withValues(alpha: 0.4)),
                                             ),
+                                            child: Text(
+                                              '$totalGot/$req SP',
+                                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w900, color: fg),
+                                            ),
+                                          ),
                                         ],
                                       ),
                                     ),
-                                    if (((tag['is_bulk'] as int?) ?? 0) == 1 || ((tag['quantity'] as int?) ?? 1) > 1)
-                                      InkWell(
-                                        onTap: () {
-                                          _promptQuantityForBulkTag(idx);
-                                        },
-                                        child: Container(
-                                          margin: const EdgeInsets.only(left: 6),
-                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                          decoration: BoxDecoration(
-                                            color: AppTokens.primaryLight,
-                                            borderRadius: BorderRadius.circular(6),
-                                            border: Border.all(color: AppTokens.primary),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
+                                  );
+                                },
+                              );
+                            },
+                          )
+                        : _pendingInboundTags.isEmpty
+                        ? _buildEmptyScanPrompt(_inboundIsBulkMode ? 'Bóp cò để bật quét Barcode trên thùng hàng' : 'Giữ cò súng để đọc thẻ RFID')
+                        : Builder(
+                            builder: (_) {
+                              final grouped = <String, Map<String, dynamic>>{};
+                              final order = <String>[];
+                              for (var i = 0; i < _pendingInboundTags.length; i++) {
+                                final tag = _pendingInboundTags[i];
+                                final itemId = (tag['item_id']?.toString() ?? '').trim();
+                                final sku = (tag['sku']?.toString() ?? '').trim();
+                                final name = (tag['name']?.toString() ?? '').trim();
+                                final qty = (tag['quantity'] as int?) ?? 1;
+                                final isBulk = ((tag['is_bulk'] as int?) ?? 0) == 1 || qty > 1;
+                                final key = itemId.isNotEmpty
+                                    ? itemId
+                                    : (sku.isNotEmpty ? sku : (tag['epc']?.toString() ?? '$i'));
+                                final grp = grouped.putIfAbsent(key, () {
+                                  order.add(key);
+                                  return {
+                                    'key': key,
+                                    'sku': sku,
+                                    'name': name.isNotEmpty ? name : (sku.isNotEmpty ? sku : 'Sản phẩm'),
+                                    'qty': 0,
+                                    'tagCount': 0,
+                                    'hasBulk': false,
+                                    'lastBulkIdx': -1,
+                                    'epcs': <String>[],
+                                  };
+                                });
+                                grp['qty'] = (grp['qty'] as int) + qty;
+                                grp['tagCount'] = (grp['tagCount'] as int) + 1;
+                                if (isBulk) {
+                                  grp['hasBulk'] = true;
+                                  if ((grp['lastBulkIdx'] as int) < 0) grp['lastBulkIdx'] = i;
+                                }
+                                final epc = tag['epc']?.toString() ?? '';
+                                if (epc.isNotEmpty) (grp['epcs'] as List<String>).add(epc);
+                              }
+                              return ListView.separated(
+                                itemCount: order.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1, thickness: 1, color: AppTokens.border),
+                                itemBuilder: (ctx, idx) {
+                                  final grp = grouped[order[idx]]!;
+                                  final sku = grp['sku'] as String;
+                                  final name = grp['name'] as String;
+                                  final qty = grp['qty'] as int;
+                                  final hasBulk = grp['hasBulk'] as bool;
+                                  final lastBulkIdx = grp['lastBulkIdx'] as int;
+                                  final groupEpcs = grp['epcs'] as List<String>;
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                'Thùng x${(tag['quantity'] as int?) ?? 1}',
+                                                name,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: const TextStyle(
-                                                  fontSize: 11.5,
+                                                  fontSize: 14,
                                                   fontWeight: FontWeight.w800,
-                                                  color: AppTokens.primary,
+                                                  color: AppTokens.textMain,
                                                 ),
                                               ),
-                                              const SizedBox(width: 3),
-                                              const Icon(Icons.edit_outlined, size: 12, color: AppTokens.primary),
+                                              if (sku.isNotEmpty) ...[
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  'SKU: $sku',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: AppTokens.textHint,
+                                                  ),
+                                                ),
+                                              ],
                                             ],
                                           ),
                                         ),
-                                      ),
-                                    InkWell(
-                                      onTap: () {
-                                        setState(() {
-                                          _pendingInboundEpcSet.remove(epc);
-                                          _pendingInboundTags.removeAt(idx);
-                                        });
-                                      },
-                                      child: const Padding(
-                                        padding: EdgeInsets.only(left: 10, top: 4, bottom: 4),
-                                        child: Icon(Icons.close_rounded, size: 20, color: AppTokens.textSecondary),
-                                      ),
+                                        const SizedBox(width: 8),
+                                        InkWell(
+                                          onTap: hasBulk && lastBulkIdx >= 0
+                                              ? () => _promptQuantityForBulkTag(lastBulkIdx)
+                                              : null,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: AppTokens.successLight,
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(color: AppTokens.success.withValues(alpha: 0.4)),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  '$qty sản phẩm',
+                                                  style: const TextStyle(
+                                                    fontSize: 12.5,
+                                                    fontWeight: FontWeight.w900,
+                                                    color: AppTokens.success,
+                                                  ),
+                                                ),
+                                                if (hasBulk) ...[
+                                                  const SizedBox(width: 4),
+                                                  const Icon(Icons.edit_outlined, size: 13, color: AppTokens.success),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        InkWell(
+                                          onTap: () {
+                                            final removeSet = groupEpcs.toSet();
+                                            setState(() {
+                                              _pendingInboundEpcSet.removeAll(removeSet);
+                                              _pendingInboundTags.removeWhere(
+                                                (t) => removeSet.contains(t['epc']?.toString() ?? ''),
+                                              );
+                                            });
+                                          },
+                                          child: const Padding(
+                                            padding: EdgeInsets.only(left: 8, top: 4, bottom: 4),
+                                            child: Icon(Icons.close_rounded, size: 19, color: AppTokens.textSecondary),
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ],
-                                ),
+                                  );
+                                },
                               );
                             },
                           ),
@@ -4162,7 +4454,7 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
               style: _primaryButtonStyle(),
               onPressed: _pendingInboundTags.isEmpty ? null : _submitInboundTags,
               child: Text(
-                'Xác nhận nhập (${_pendingInboundTags.length})',
+                'Xác nhận nhập (${_pendingInboundTags.fold<int>(0, (sum, t) => sum + ((t['quantity'] as int?) ?? 1))})',
                 style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
               ),
             ),
@@ -6202,7 +6494,6 @@ class _MainPdaScreenState extends State<MainPdaScreen> with WidgetsBindingObserv
                       ),
                       decoration: const InputDecoration(
                         labelText: 'Địa chỉ IP',
-                        hintText: '192.168.1.168',
                         isDense: true,
                         contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       ),

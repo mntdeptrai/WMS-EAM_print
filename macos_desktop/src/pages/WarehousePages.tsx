@@ -15,6 +15,7 @@ import { api, formatDateTime, formatNumber } from '../services/api';
 import { subscribeRfidTag } from '../services/rfid';
 import type {
   GoodsDelivery,
+  InboundOrder,
   InboundReceipt,
   InboundReceiptLine,
   StocktakeDetail,
@@ -74,7 +75,10 @@ function parseEpcsJson(line?: { epcs?: string[]; epcs_json?: string; epc?: strin
 }
 
 export function InboundPage({ onNotify }: PageProps) {
-  const [subTab, setSubTab] = useState<'create' | 'history'>('create');
+  const [subTab, setSubTab] = useState<'create' | 'po' | 'history'>('create');
+  const [inboundOrders, setInboundOrders] = useState<InboundOrder[]>([]);
+  const [selectedPoId, setSelectedPoId] = useState('');
+  const poFileInputRef = useRef<HTMLInputElement | null>(null);
   const [receipts, setReceipts] = useState<InboundReceipt[]>([]);
   const [items, setItems] = useState<WmsItem[]>([]);
   const [suppliers, setSuppliers] = useState<WmsSupplier[]>([]);
@@ -104,23 +108,141 @@ export function InboundPage({ onNotify }: PageProps) {
 
   const loadAll = useCallback(async () => {
     try {
-      const [r, it, sup, wh, b] = await Promise.all([
+      const [r, po, it, sup, wh, b] = await Promise.all([
         api.getInboundReceipts().catch(() => [] as InboundReceipt[]),
+        api.getInboundOrders().catch(() => [] as InboundOrder[]),
         api.getItems().catch(() => [] as WmsItem[]),
         api.getSuppliers().catch(() => [] as WmsSupplier[]),
         api.getWarehouses().catch(() => [] as WmsWarehouse[]),
         api.getBins().catch(() => [] as WmsBin[]),
       ]);
       setReceipts(r);
+      setInboundOrders(po);
       setItems(it);
       setSuppliers(sup);
       setWarehouses(wh);
       setBins(b);
       if (r.length > 0 && !selectedReceiptId) setSelectedReceiptId(r[0].id);
+      if (po.length > 0 && !selectedPoId) setSelectedPoId(po[0].id);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Không tải được dữ liệu nhập kho.', true);
     }
-  }, [onNotify, selectedReceiptId]);
+  }, [onNotify, selectedReceiptId, selectedPoId]);
+
+  const handleImportPoFile = async (file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.SheetNames[0];
+      if (!firstSheet) {
+        onNotify('File Excel/CSV không có dữ liệu.', true);
+        return;
+      }
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[firstSheet], { header: 1, defval: '' });
+      if (rows.length === 0) {
+        onNotify('File rỗng.', true);
+        return;
+      }
+      const norm = (v: unknown) =>
+        String(v ?? '')
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/đ/g, 'd')
+          .replace(/[^a-z0-9]/g, '');
+
+      const headers = (rows[0] || []).map(norm);
+      let poCol = -1;
+      let skuCol = -1;
+      let nameCol = -1;
+      let qtyCol = -1;
+      let epcCol = -1;
+      let supplierCol = -1;
+      let hasHeader = false;
+      headers.forEach((h, i) => {
+        if (!h) return;
+        if (h === 'po' || h.includes('mapo') || h.includes('madon') || h.includes('pono') || h.includes('orderno')) {
+          poCol = i;
+          hasHeader = true;
+        } else if (h === 'sku' || h.includes('masp') || h.includes('masanpham') || h.includes('mahang') || h.includes('barcode') || h.includes('itemcode')) {
+          skuCol = i;
+          hasHeader = true;
+        } else if (h.includes('tensp') || h.includes('tensanpham') || h.includes('tenhang') || h === 'name' || h.includes('productname')) {
+          nameCol = i;
+          hasHeader = true;
+        } else if (h === 'sl' || h === 'qty' || h.includes('soluong') || h.includes('quantity') || h.includes('required')) {
+          qtyCol = i;
+          hasHeader = true;
+        } else if (h === 'epc' || h.includes('rfid') || h.includes('maepc') || h === 'serial') {
+          epcCol = i;
+          hasHeader = true;
+        } else if (h.includes('ncc') || h.includes('nhacungcap') || h.includes('supplier') || h.includes('vendor')) {
+          supplierCol = i;
+          hasHeader = true;
+        }
+      });
+
+      const startRow = hasHeader ? 1 : 0;
+      if (skuCol < 0) skuCol = 0;
+      if (nameCol < 0 && headers.length > 1 && qtyCol !== 1) nameCol = 1;
+      if (qtyCol < 0 && headers.length > 2) qtyCol = 2;
+
+      let detectedPo = '';
+      let detectedSup = '';
+      const merged = new Map<string, { sku: string; name: string; required_qty: number; expected_epcs: string[] }>();
+      for (let r = startRow; r < rows.length; r++) {
+        const row = rows[r] || [];
+        if (poCol >= 0 && !detectedPo) {
+          const pv = String(row[poCol] ?? '').trim();
+          if (pv) detectedPo = pv.toUpperCase();
+        }
+        if (supplierCol >= 0 && !detectedSup) {
+          const sv = String(row[supplierCol] ?? '').trim();
+          if (sv) detectedSup = sv;
+        }
+        const sku = String(row[skuCol] ?? '').trim();
+        if (!sku) continue;
+        const name = nameCol >= 0 ? String(row[nameCol] ?? '').trim() : '';
+        const epc = epcCol >= 0 ? String(row[epcCol] ?? '').replace(/\s+/g, '').trim().toUpperCase() : '';
+        const rawQty = qtyCol >= 0 ? Number(String(row[qtyCol] ?? '').replace(/[,\s]/g, '')) : 1;
+        const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1;
+        const key = sku.toUpperCase();
+        const cur = merged.get(key);
+        if (!cur) {
+          merged.set(key, { sku, name, required_qty: qty, expected_epcs: epc ? [epc] : [] });
+        } else {
+          cur.required_qty += qty;
+          if (!cur.name && name) cur.name = name;
+          if (epc && !cur.expected_epcs.includes(epc)) cur.expected_epcs.push(epc);
+        }
+      }
+
+      const poItems = Array.from(merged.values());
+      if (poItems.length === 0) {
+        onNotify('Không tìm thấy dòng sản phẩm hợp lệ (thiếu cột SKU).', true);
+        return;
+      }
+
+      const defaultCode = detectedPo || `PO-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(0, 14)}`;
+      const res = (await api.createInboundOrder({
+        code: defaultCode,
+        supplier_name: detectedSup,
+        notes: `Import PO từ file ${file.name}`,
+        items: poItems,
+      })) as { success?: boolean; code?: string; total_required?: number; error?: string };
+
+      if (res?.success === false) {
+        onNotify(res.error || 'Import đơn PO thất bại.', true);
+        return;
+      }
+      onNotify(`Đã import đơn ${res?.code || defaultCode} (${res?.total_required || poItems.length} SP) — PDA đã thấy đơn này!`);
+      setSubTab('po');
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lỗi đọc file PO.', true);
+    }
+  };
 
   useEffect(() => {
     void loadAll();
@@ -314,6 +436,135 @@ export function InboundPage({ onNotify }: PageProps) {
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Xóa phiếu thất bại.', true);
     }
+  }
+
+  if (subTab === 'po') {
+    const activePo = inboundOrders.find((o) => o.id === selectedPoId) || inboundOrders[0] || null;
+    return (
+      <div className="h-full flex flex-col gap-4">
+        <input
+          ref={poFileInputRef}
+          type="file"
+          accept=".xlsx,.xls,.csv"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void handleImportPoFile(f);
+          }}
+        />
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-[22px] font-bold text-[#161B26]">Đơn nhập kho theo PO</h1>
+            <p className="text-[13px] text-[#626B7C] mt-0.5">
+              Import đơn PO từ Excel/CSV trên máy tính để tay cầm PDA tự động nhìn thấy và quét đối chiếu nhập kho.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => poFileInputRef.current?.click()} className="wms-btn-primary">
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Import đơn PO (Excel/CSV)</span>
+            </button>
+            <button type="button" onClick={() => void loadAll()} className="wms-btn-secondary">
+              <RefreshCw className="w-4 h-4" />
+              <span>Làm mới</span>
+            </button>
+            <button type="button" onClick={() => setSubTab('create')} className="wms-btn-secondary">
+              <Plus className="w-4 h-4" />
+              <span>Nhập tự do</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 grid grid-cols-12 gap-4">
+          <div className="col-span-5 wms-card overflow-auto">
+            {inboundOrders.length === 0 ? (
+              <div className="p-8 text-center text-[13px] text-[#626B7C]">
+                Chưa có đơn PO nào. Bấm <strong>Import đơn PO (Excel/CSV)</strong> để tạo đơn cho PDA.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E7EBF2]">
+                {inboundOrders.map((po) => {
+                  const st = (po.status || 'PENDING').toUpperCase();
+                  const isDone = st === 'COMPLETED';
+                  const selected = activePo?.id === po.id;
+                  return (
+                    <div
+                      key={po.id}
+                      onClick={() => setSelectedPoId(po.id)}
+                      className={`p-3 cursor-pointer flex items-center justify-between gap-2 ${selected ? 'bg-[#EEF4FF]' : 'hover:bg-[#F7F9FC]'}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono font-bold text-[13px] text-[#161B26] truncate">{po.code}</div>
+                        <div className="text-[12px] text-[#626B7C] truncate">
+                          {po.supplier_name || 'Không có NCC'} · {formatDateTime(po.created_at)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${isDone ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}`}>
+                          {po.total_received || 0}/{po.total_required || 0} SP
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="col-span-7 wms-card p-4 flex flex-col gap-3 overflow-auto">
+            {!activePo ? (
+              <div className="text-[13px] text-[#626B7C]">Chọn một đơn PO để xem chi tiết.</div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between border-b border-[#E7EBF2] pb-2">
+                  <div>
+                    <div className="font-mono text-[15px] font-bold text-[#161B26]">{activePo.code}</div>
+                    <div className="text-[12px] text-[#626B7C]">
+                      NCC: {activePo.supplier_name || '-'} · Tiến độ: {activePo.total_received || 0}/{activePo.total_required || 0} SP
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.confirm(`Xóa đơn PO ${activePo.code}?`)) return;
+                      await api.deleteInboundOrder(activePo.id);
+                      onNotify(`Đã xóa đơn PO ${activePo.code}`);
+                      setSelectedPoId('');
+                      await loadAll();
+                    }}
+                    className="wms-btn-danger"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Xóa PO</span>
+                  </button>
+                </div>
+                <table className="w-full text-[13px]">
+                  <thead>
+                    <tr className="text-left text-[#626B7C] border-b border-[#E7EBF2]">
+                      <th className="py-1.5">SKU</th>
+                      <th className="py-1.5">Tên sản phẩm</th>
+                      <th className="py-1.5 text-right">Đã nhập / Cần nhập</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0F2F7]">
+                    {(activePo.items || []).map((it, i) => (
+                      <tr key={it.id || i}>
+                        <td className="py-2 font-mono font-semibold">{it.sku}</td>
+                        <td className="py-2">{it.name || it.sku}</td>
+                        <td className="py-2 text-right font-bold">
+                          {it.received_qty || 0} / {it.required_qty}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (subTab === 'history') {
@@ -575,7 +826,25 @@ export function InboundPage({ onNotify }: PageProps) {
             Tạo phiếu nhập mới, phân bổ ô cất và gán danh sách thẻ RFID cho từng dòng hàng.
           </p>
         </div>
+        <input
+          ref={poFileInputRef}
+          type="file"
+          accept=".xlsx,.xls,.csv"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void handleImportPoFile(f);
+          }}
+        />
         <div className="flex items-center gap-2">
+          <button type="button" onClick={() => poFileInputRef.current?.click()} className="wms-btn-primary">
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Import đơn PO</span>
+          </button>
+          <button type="button" onClick={() => setSubTab('po')} className="wms-btn-secondary">
+            <span>Đơn PO ({inboundOrders.length})</span>
+          </button>
           <button type="button" onClick={() => setSubTab('history')} className="wms-btn-secondary">
             <History className="w-4 h-4" />
             <span>Chi tiết phiếu nhập ({receipts.length})</span>

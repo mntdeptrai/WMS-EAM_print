@@ -3108,6 +3108,12 @@ namespace WmsNative
         {
             panelInbound = NewPage();
             var header = new PageHeader("Nhập kho", "Tạo phiếu nhập gồm một hoặc nhiều sản phẩm, sau đó quét thẻ RFID cho từng dòng.");
+            var btnImportPo = new SoftButton("Import đơn PO", ButtonKind.Primary, "upload");
+            btnImportPo.Click += (s, e) => ShowImportInboundPoDialog();
+            header.AddAction(btnImportPo);
+            var btnViewPo = new SoftButton("Danh sách PO", ButtonKind.Secondary, "list");
+            btnViewPo.Click += (s, e) => ShowInboundPoListDialog();
+            header.AddAction(btnViewPo);
             var btnInboundHistory = new SoftButton("Chi tiết phiếu nhập", ButtonKind.Secondary, "receipt");
             btnInboundHistory.Click += (s, e) => SwitchTab("inbound_history");
             header.AddAction(btnInboundHistory);

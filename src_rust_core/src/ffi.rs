@@ -315,23 +315,17 @@ fn build_rfid_zpl_inner(cfg: &RfidConfigInput, raw_payload: &str) -> Result<Stri
     };
 
     let mut lines: Vec<String> = Vec::with_capacity(4);
-    if cfg.read_write_position_dots > 0
-        || cfg.void_on_error_length_dots > 0
-        || retry != 3
-        || err_action != "N"
-    {
-        let pos = if cfg.read_write_position_dots > 0 {
-            cfg.read_write_position_dots.to_string()
-        } else {
-            String::new()
-        };
-        let void_len = if cfg.void_on_error_length_dots > 0 {
-            cfg.void_on_error_length_dots.to_string()
-        } else {
-            String::new()
-        };
-        lines.push(format!("^RS8,{pos},{void_len},{retry},{err_action}"));
-    }
+    let pos = if cfg.read_write_position_dots > 0 {
+        cfg.read_write_position_dots.to_string()
+    } else {
+        String::new()
+    };
+    let void_len = if cfg.void_on_error_length_dots > 0 {
+        cfg.void_on_error_length_dots.to_string()
+    } else {
+        String::new()
+    };
+    lines.push(format!("^RS8,{pos},{void_len},{retry},{err_action}"));
 
     if let Some(pwd) = &access_pwd {
         lines.push(format!("^RFW,H,0,2,1^FD{pwd}^FS"));
@@ -344,14 +338,14 @@ fn build_rfid_zpl_inner(cfg: &RfidConfigInput, raw_payload: &str) -> Result<Stri
     } else {
         encoded.len() / 2
     };
-    if !is_user && cfg.word_offset <= 0 {
-        lines.push(format!("^RFW,{fmt_code}^FD{encoded}^FS"));
+    let word_offset = if !is_user && cfg.word_offset <= 0 {
+        2
     } else {
-        let word_offset = cfg.word_offset.max(0);
-        lines.push(format!(
-            "^RFW,{fmt_code},{word_offset},{byte_len},{bank_code}^FD{encoded}^FS"
-        ));
-    }
+        cfg.word_offset.max(0)
+    };
+    lines.push(format!(
+        "^RFW,{fmt_code},{word_offset},{byte_len},{bank_code}^FD{encoded}^FS"
+    ));
 
     if cfg.lock_after_write {
         lines.push(if is_user {

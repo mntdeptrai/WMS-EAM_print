@@ -247,6 +247,31 @@ def init_db():
                 FOREIGN KEY (order_id) REFERENCES inbound_orders (id) ON DELETE CASCADE
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS stocktakes (
+                id TEXT PRIMARY KEY,
+                code TEXT NOT NULL UNIQUE,
+                bin_code TEXT,
+                total_scanned INTEGER NOT NULL DEFAULT 0,
+                matched INTEGER NOT NULL DEFAULT 0,
+                missing INTEGER DEFAULT -1,
+                expected_stock INTEGER DEFAULT -1,
+                misplaced INTEGER NOT NULL DEFAULT 0,
+                unknown INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS stocktake_items (
+                id TEXT PRIMARY KEY,
+                stocktake_id TEXT NOT NULL,
+                epc TEXT NOT NULL,
+                status TEXT NOT NULL,
+                sku TEXT,
+                name TEXT,
+                recorded_bin TEXT
+            )
+        """)
 
         for col_def in [
             "supplier_id TEXT",
@@ -371,6 +396,8 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_receipt_items_rid ON inbound_receipt_items (receipt_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_orders_created ON inbound_orders (created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_inbound_order_items_oid ON inbound_order_items (order_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stocktakes_created ON stocktakes (created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stocktake_items_sid ON stocktake_items (stocktake_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sales_account_id ON sales_orders (account_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_accounts_username ON accounts (username)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sales_returns_created ON sales_returns (created_at)")
@@ -1031,6 +1058,40 @@ class WmsHandler(BaseHTTPRequestHandler):
                 rows = [dict(r) for r in cur.fetchall()]
                 return self._send_json(200, {"data": rows})
 
+            elif path == "/api/v1/stocktakes":
+                cur = conn.cursor()
+                cur.execute("""
+                    SELECT id, code, bin_code, total_scanned, matched,
+                           CASE WHEN COALESCE(missing, -1) >= 0 THEN missing ELSE 0 END AS missing,
+                           CASE WHEN COALESCE(expected_stock, -1) >= 0 THEN expected_stock ELSE matched END AS expected_stock,
+                           misplaced, unknown, created_at
+                    FROM stocktakes
+                    ORDER BY created_at DESC
+                    LIMIT 200
+                """)
+                rows = [dict(r) for r in cur.fetchall()]
+                return self._send_json(200, {"data": rows})
+
+            elif path.startswith("/api/v1/stocktakes/"):
+                st_id = urllib.parse.unquote(path.split("/")[4])
+                header = conn.execute("""
+                    SELECT id, code, bin_code, total_scanned, matched,
+                           CASE WHEN COALESCE(missing, -1) >= 0 THEN missing ELSE 0 END AS missing,
+                           CASE WHEN COALESCE(expected_stock, -1) >= 0 THEN expected_stock ELSE matched END AS expected_stock,
+                           misplaced, unknown, created_at
+                    FROM stocktakes
+                    WHERE id = ? OR code = ?
+                """, (st_id, st_id)).fetchone()
+                if not header:
+                    return self._send_json(404, {"error": "Not found"})
+                detail = dict(header)
+                st_items = conn.execute(
+                    "SELECT epc, status, sku, name, recorded_bin FROM stocktake_items WHERE stocktake_id = ? ORDER BY rowid",
+                    (detail["id"],)
+                ).fetchall()
+                detail["items"] = [dict(r) for r in st_items]
+                return self._send_json(200, {"data": detail})
+
             elif path == "/api/v1/sales-orders":
                 cur = conn.cursor()
                 start_date = query.get("start_date", [None])[0]
@@ -1239,6 +1300,12 @@ class WmsHandler(BaseHTTPRequestHandler):
                 with conn:
                     conn.execute("DELETE FROM coupons WHERE id = ? OR UPPER(code) = ?", (coupon_id, coupon_id.upper()))
                 return self._send_json(200, {"success": True, "deleted": coupon_id})
+            elif path.startswith("/api/v1/stocktakes/"):
+                st_id = urllib.parse.unquote(path.split("/")[4])
+                with conn:
+                    conn.execute("DELETE FROM stocktake_items WHERE stocktake_id IN (SELECT id FROM stocktakes WHERE id = ? OR code = ?)", (st_id, st_id))
+                    conn.execute("DELETE FROM stocktakes WHERE id = ? OR code = ?", (st_id, st_id))
+                return self._send_json(200, {"success": True, "deleted": st_id})
             elif path.startswith("/api/v1/inbound-orders/"):
                 ord_id = urllib.parse.unquote(path.split("/")[4])
                 with conn:
@@ -2798,6 +2865,96 @@ class WmsHandler(BaseHTTPRequestHandler):
                     "return_code": return_code,
                     "reason": reason,
                     "total_amount": total_return_amt,
+                })
+
+            elif path == "/api/v1/stocktakes":
+                bin_code = str(body.get("bin_code") or "").strip().upper()
+                filter_sku = str(body.get("sku") or "").strip()
+                raw_epcs = body.get("epcs") or []
+                epc_list = []
+                epc_seen = set()
+                for raw_e in raw_epcs:
+                    ce = str(raw_e or "").strip().upper()
+                    if ce and ce not in epc_seen:
+                        epc_seen.add(ce)
+                        epc_list.append(ce)
+                if not epc_list and not filter_sku:
+                    return self._send_json(400, {"success": False, "error": "Chưa có thẻ RFID nào để lưu phiếu kiểm kê."})
+
+                all_assets = conn.execute("""
+                    SELECT a.rfid_epc, i.sku, i.name, b.code AS bin_code
+                    FROM assets a
+                    LEFT JOIN items i ON a.item_id = i.id
+                    LEFT JOIN bins b ON a.bin_id = b.id
+                    WHERE a.status = 'IN_STOCK'
+                """).fetchall()
+                known_by_epc = {str(r["rfid_epc"] or "").strip().upper(): r for r in all_assets if r["rfid_epc"]}
+
+                st_id = str(uuid.uuid4())
+                st_code = "KK-" + datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+                if conn.execute("SELECT id FROM stocktakes WHERE code = ?", (st_code,)).fetchone():
+                    st_code = st_code + "-" + st_id[:4].upper()
+                now = datetime.datetime.now().isoformat()
+                matched = 0
+                misplaced = 0
+                unknown = 0
+                missing = 0
+                total_scanned_accepted = 0
+
+                with conn:
+                    for epc in epc_list:
+                        status = "UNKNOWN"
+                        sku = None
+                        name = None
+                        recorded_bin = None
+                        asset = known_by_epc.get(epc)
+                        if asset is not None:
+                            sku = asset["sku"]
+                            name = asset["name"]
+                            recorded_bin = asset["bin_code"]
+                            if filter_sku and (sku or "").strip().upper() != filter_sku.upper():
+                                continue
+                            same_bin = (not bin_code) or ((recorded_bin or "").strip().upper() == bin_code)
+                            status = "MATCH" if same_bin else "MISPLACED"
+                        elif filter_sku:
+                            continue
+                        total_scanned_accepted += 1
+                        if status == "MATCH":
+                            matched += 1
+                        elif status == "MISPLACED":
+                            misplaced += 1
+                        else:
+                            unknown += 1
+                        conn.execute(
+                            "INSERT INTO stocktake_items (id, stocktake_id, epc, status, sku, name, recorded_bin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (str(uuid.uuid4()), st_id, epc, status, sku, name, recorded_bin)
+                        )
+                    for asset in all_assets:
+                        a_epc = str(asset["rfid_epc"] or "").strip().upper()
+                        if not a_epc or a_epc in epc_seen:
+                            continue
+                        a_bin = asset["bin_code"]
+                        a_sku = asset["sku"]
+                        in_bin = (not bin_code) or ((a_bin or "").strip().upper() == bin_code)
+                        in_sku = (not filter_sku) or ((a_sku or "").strip().upper() == filter_sku.upper())
+                        if in_bin and in_sku:
+                            missing += 1
+                            conn.execute(
+                                "INSERT INTO stocktake_items (id, stocktake_id, epc, status, sku, name, recorded_bin) VALUES (?, ?, ?, 'MISSING', ?, ?, ?)",
+                                (str(uuid.uuid4()), st_id, a_epc, a_sku, asset["name"], a_bin)
+                            )
+                    conn.execute(
+                        "INSERT INTO stocktakes (id, code, bin_code, total_scanned, matched, missing, expected_stock, misplaced, unknown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (st_id, st_code, bin_code or None, total_scanned_accepted, matched, missing, matched + missing, misplaced, unknown, now)
+                    )
+                return self._send_json(200, {
+                    "success": True,
+                    "id": st_id,
+                    "code": st_code,
+                    "matched": matched,
+                    "missing": missing,
+                    "misplaced": misplaced,
+                    "unknown": unknown,
                 })
 
             elif path == "/api/v1/stocktake":

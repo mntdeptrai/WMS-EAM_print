@@ -23,7 +23,32 @@ namespace WmsNative
     {
         public static string BuildRfidCommands(RfidEncodeConfig config, string rawPayload)
         {
-            return RustPrintCore.BuildRfidZpl(config, rawPayload);
+            string cmd = RustPrintCore.BuildRfidZpl(config, rawPayload);
+            if (!string.IsNullOrEmpty(cmd))
+            {
+                cmd = System.Text.RegularExpressions.Regex.Replace(
+                    cmd,
+                    @"\^RFW,H\^FD([0-9A-Fa-f]+)\^FS",
+                    m =>
+                    {
+                        string hex = m.Groups[1].Value;
+                        int bytes = Math.Max(2, hex.Length / 2);
+                        return "^RFW,H,2," + bytes.ToString(CultureInfo.InvariantCulture) + ",1^FD" + hex + "^FS";
+                    },
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (cmd.IndexOf("^RS", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    int retry = (config != null && config.RetryCount > 0) ? Math.Min(10, config.RetryCount) : 3;
+                    string act = "N";
+                    if (config != null && !string.IsNullOrEmpty(config.OnErrorAction))
+                    {
+                        if (config.OnErrorAction.Equals("Pause", StringComparison.OrdinalIgnoreCase)) act = "P";
+                        else if (config.OnErrorAction.Equals("ErrorMode", StringComparison.OrdinalIgnoreCase)) act = "E";
+                    }
+                    cmd = "^RS8,,," + retry.ToString(CultureInfo.InvariantCulture) + "," + act + "\r\n" + cmd;
+                }
+            }
+            return cmd;
         }
     }
 
@@ -102,6 +127,11 @@ namespace WmsNative
             }
             if (lang == "EZPL")
             {
+                if (template.Rfid != null && template.Rfid.Enabled)
+                {
+                    string gzpl = ZplCommandBuilder.BuildBatchZpl(template, items, dpi, offsetMm, darkness, speed);
+                    return Encoding.ASCII.GetBytes(gzpl);
+                }
                 return BuildGodexEzplBatch(template, items, dpi, offsetMm, darkness, speed);
             }
             if (lang == "TSPL")
@@ -173,6 +203,38 @@ namespace WmsNative
             ms.Write(b, 0, b.Length);
         }
 
+        private static string ResolveRfidPayloadForPrinter(RfidEncodeConfig cfg, Dictionary<string, string> record, int recordIndex, out bool isUser, out bool isAscii, out int byteLen)
+        {
+            isUser = cfg != null && string.Equals(cfg.MemoryBank, "USER", StringComparison.OrdinalIgnoreCase);
+            isAscii = cfg != null && string.Equals(cfg.PayloadEncoding, "ASCII", StringComparison.OrdinalIgnoreCase);
+            byteLen = 0;
+            if (cfg == null || !cfg.Enabled) return "";
+
+            string raw = (TemplateResolver.Resolve(cfg.PayloadTemplate, record, recordIndex) ?? "").Trim();
+            if (string.IsNullOrEmpty(raw))
+                throw new InvalidOperationException("Dữ liệu RFID trống. Hãy kiểm tra trường RFID EPC trên dòng được chọn.");
+
+            if (isAscii)
+            {
+                byteLen = raw.Length;
+                return raw;
+            }
+
+            var sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (c == ' ' || c == '-' || c == ':') continue;
+                bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!isHex) throw new InvalidOperationException("Dữ liệu RFID HEX không hợp lệ: " + raw);
+                sb.Append(char.ToUpperInvariant(c));
+            }
+            while (sb.Length % 4 != 0) sb.Append('0');
+            if (sb.Length == 0) throw new InvalidOperationException("Dữ liệu RFID HEX trống.");
+            byteLen = sb.Length / 2;
+            return sb.ToString();
+        }
+
         private static byte[] BuildPostekPplBatch(LabelTemplate template, List<PrintJobItem> items, int dpi, double offsetMm, int darkness, int speed)
         {
             int widthDots = Math.Max(16, (int)Math.Round(LabelRenderer.MmToPx(template.WidthMm, dpi)));
@@ -181,6 +243,7 @@ namespace WmsNative
             int gapDots = Math.Max(8, (int)Math.Round(LabelRenderer.MmToPx(2.0, dpi)));
             int hVal = Math.Max(1, Math.Min(20, (int)Math.Round(darkness * 20.0 / 30.0)));
             int sVal = Math.Max(1, Math.Min(8, speed));
+            bool hasRfid = template.Rfid != null && template.Rfid.Enabled;
 
             using (var ms = new MemoryStream())
             {
@@ -188,20 +251,43 @@ namespace WmsNative
                 {
                     var item = items[i];
                     int copies = item.Copies < 1 ? 1 : item.Copies;
+                    int loopCount = hasRfid ? copies : 1;
+                    int batchW = hasRfid ? 1 : copies;
+
+                    string rfidPayload = "";
+                    bool isUser = false, isAscii = false;
+                    int byteLen = 0;
+                    if (hasRfid)
+                    {
+                        rfidPayload = ResolveRfidPayloadForPrinter(template.Rfid, item.Record, item.SourceIndex, out isUser, out isAscii, out byteLen);
+                    }
+
                     using (var bmp = LabelRenderer.RenderToBitmap(template, item.Record, item.SourceIndex, dpi, false))
                     {
                         int bpr, h;
                         byte[] mono = BitmapToMonoBytes(bmp, true, out bpr, out h);
-                        WriteAscii(ms, "I8,1,001\r\n");
-                        WriteAscii(ms, "N\r\n");
-                        WriteAscii(ms, "ZT\r\n");
-                        WriteAscii(ms, "q" + widthDots.ToString(CultureInfo.InvariantCulture) + "\r\n");
-                        WriteAscii(ms, "Q" + heightDots.ToString(CultureInfo.InvariantCulture) + "," + gapDots.ToString(CultureInfo.InvariantCulture) + "\r\n");
-                        WriteAscii(ms, "H" + hVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
-                        WriteAscii(ms, "S" + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
-                        WriteAscii(ms, "GW0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture));
-                        ms.Write(mono, 0, mono.Length);
-                        WriteAscii(ms, "\r\nW" + copies.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        for (int c = 0; c < loopCount; c++)
+                        {
+                            WriteAscii(ms, "I8,1,001\r\n");
+                            WriteAscii(ms, "N\r\n");
+                            WriteAscii(ms, "ZT\r\n");
+                            WriteAscii(ms, "q" + widthDots.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                            WriteAscii(ms, "Q" + heightDots.ToString(CultureInfo.InvariantCulture) + "," + gapDots.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                            WriteAscii(ms, "H" + hVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                            WriteAscii(ms, "S" + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                            if (hasRfid && !string.IsNullOrEmpty(rfidPayload))
+                            {
+                                int retry = template.Rfid.RetryCount > 0 ? Math.Min(10, template.Rfid.RetryCount) : 3;
+                                int startBlock = template.Rfid.WordOffset > 0 ? template.Rfid.WordOffset : 1;
+                                int fmt = isAscii ? 1 : 0;
+                                int bank = isUser ? 3 : 1;
+                                WriteAscii(ms, "RS0,0,0," + retry.ToString(CultureInfo.InvariantCulture) + ",0\r\n");
+                                WriteAscii(ms, "RF1," + fmt.ToString(CultureInfo.InvariantCulture) + "," + startBlock.ToString(CultureInfo.InvariantCulture) + "," + byteLen.ToString(CultureInfo.InvariantCulture) + "," + bank.ToString(CultureInfo.InvariantCulture) + ",\"" + rfidPayload + "\"\r\n");
+                            }
+                            WriteAscii(ms, "GW0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture));
+                            ms.Write(mono, 0, mono.Length);
+                            WriteAscii(ms, "\r\nW" + batchW.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                        }
                     }
                 }
                 return ms.ToArray();
@@ -248,6 +334,7 @@ namespace WmsNative
             int offsetY = Math.Max(0, (int)Math.Round(LabelRenderer.MmToPx(offsetMm, dpi)));
             int dVal = Math.Max(1, Math.Min(15, (int)Math.Round(darkness * 15.0 / 30.0)));
             int sVal = Math.Max(1, Math.Min(14, speed));
+            bool hasRfid = template.Rfid != null && template.Rfid.Enabled;
 
             using (var ms = new MemoryStream())
             {
@@ -255,19 +342,40 @@ namespace WmsNative
                 {
                     var item = items[i];
                     int copies = item.Copies < 1 ? 1 : item.Copies;
+                    int loopCount = hasRfid ? copies : 1;
+                    int batchPrint = hasRfid ? 1 : copies;
+
+                    string rfidPayload = "";
+                    bool isUser = false, isAscii = false;
+                    int byteLen = 0;
+                    if (hasRfid)
+                    {
+                        rfidPayload = ResolveRfidPayloadForPrinter(template.Rfid, item.Record, item.SourceIndex, out isUser, out isAscii, out byteLen);
+                    }
+
                     using (var bmp = LabelRenderer.RenderToBitmap(template, item.Record, item.SourceIndex, dpi, false))
                     {
                         int bpr, h;
                         byte[] mono = BitmapToMonoBytes(bmp, true, out bpr, out h);
-                        WriteAscii(ms, "SIZE " + wMm + " mm," + hMm + " mm\r\n");
-                        WriteAscii(ms, "GAP 2 mm,0 mm\r\n");
-                        WriteAscii(ms, "DENSITY " + dVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
-                        WriteAscii(ms, "SPEED " + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
-                        WriteAscii(ms, "DIRECTION 1\r\n");
-                        WriteAscii(ms, "CLS\r\n");
-                        WriteAscii(ms, "BITMAP 0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture) + ",0,");
-                        ms.Write(mono, 0, mono.Length);
-                        WriteAscii(ms, "\r\nPRINT " + copies.ToString(CultureInfo.InvariantCulture) + ",1\r\n");
+                        for (int c = 0; c < loopCount; c++)
+                        {
+                            WriteAscii(ms, "SIZE " + wMm + " mm," + hMm + " mm\r\n");
+                            WriteAscii(ms, "GAP 2 mm,0 mm\r\n");
+                            WriteAscii(ms, "DENSITY " + dVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                            WriteAscii(ms, "SPEED " + sVal.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                            WriteAscii(ms, "DIRECTION 1\r\n");
+                            WriteAscii(ms, "CLS\r\n");
+                            if (hasRfid && !string.IsNullOrEmpty(rfidPayload))
+                            {
+                                string fmt = isAscii ? "A" : "H";
+                                string bank = isUser ? "USER" : "EPC";
+                                int wordOff = Math.Max(0, template.Rfid.WordOffset);
+                                WriteAscii(ms, "RFID WRITE,0," + fmt + "," + wordOff.ToString(CultureInfo.InvariantCulture) + "," + byteLen.ToString(CultureInfo.InvariantCulture) + "," + bank + ",\"" + rfidPayload + "\"\r\n");
+                            }
+                            WriteAscii(ms, "BITMAP 0," + offsetY.ToString(CultureInfo.InvariantCulture) + "," + bpr.ToString(CultureInfo.InvariantCulture) + "," + h.ToString(CultureInfo.InvariantCulture) + ",0,");
+                            ms.Write(mono, 0, mono.Length);
+                            WriteAscii(ms, "\r\nPRINT " + batchPrint.ToString(CultureInfo.InvariantCulture) + ",1\r\n");
+                        }
                     }
                 }
                 return ms.ToArray();
@@ -497,7 +605,15 @@ namespace WmsNative
             {
                 if (string.IsNullOrEmpty((settings.PrinterName ?? "").Trim()))
                     throw new InvalidOperationException("Vui lòng chọn máy in Windows.");
-                PrintViaWindowsDriver(template, items, settings);
+                if (template.Rfid != null && template.Rfid.Enabled)
+                {
+                    byte[] bytes = PrinterCommandBuilder.BuildBatchBytes(template, items, settings);
+                    SendRawToWindowsPrinter(settings.PrinterName.Trim(), bytes, "WMS Label RFID");
+                }
+                else
+                {
+                    PrintViaWindowsDriver(template, items, settings);
+                }
             }
         }
 

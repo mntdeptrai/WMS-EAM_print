@@ -1760,7 +1760,7 @@ namespace WmsNative
             Control detailStack = _channelFieldsHost != null ? _channelFieldsHost.Parent : null;
             Control detailCard = detailStack != null ? detailStack.Parent : null;
 
-            bool frozen = BeginFreezeRedraw(_configScrollBody);
+            bool frozen = Ui.BeginFreezeRedraw(_configScrollBody);
             try
             {
                 if (_configScrollBody != null) _configScrollBody.SuspendLayout();
@@ -1807,7 +1807,7 @@ namespace WmsNative
             }
             finally
             {
-                EndFreezeRedraw(_configScrollBody, frozen);
+                Ui.EndFreezeRedraw(_configScrollBody, frozen);
             }
         }
 
@@ -3209,7 +3209,7 @@ namespace WmsNative
         {
             if (gridInboundLines == null) return;
             _inboundUpdatingGrid = true;
-            bool frozen = BeginFreezeRedraw(gridInboundLines);
+            bool frozen = Ui.BeginFreezeRedraw(gridInboundLines);
             gridInboundLines.SuspendLayout();
             try
             {
@@ -3252,7 +3252,7 @@ namespace WmsNative
             finally
             {
                 gridInboundLines.ResumeLayout(false);
-                EndFreezeRedraw(gridInboundLines, frozen);
+                Ui.EndFreezeRedraw(gridInboundLines, frozen);
                 _inboundUpdatingGrid = false;
             }
         }
@@ -4549,7 +4549,7 @@ namespace WmsNative
 
             var groups = BuildOutboundGroups();
             int selectRowIdx = -1;
-            bool frozen = BeginFreezeRedraw(gridOutboundScan);
+            bool frozen = Ui.BeginFreezeRedraw(gridOutboundScan);
             gridOutboundScan.SuspendLayout();
             try
             {
@@ -4626,7 +4626,7 @@ namespace WmsNative
             finally
             {
                 gridOutboundScan.ResumeLayout(false);
-                EndFreezeRedraw(gridOutboundScan, frozen);
+                Ui.EndFreezeRedraw(gridOutboundScan, frozen);
             }
         }
 
@@ -5567,7 +5567,7 @@ namespace WmsNative
             btnInvModeChart.Kind = isChart ? ButtonKind.Primary : ButtonKind.Secondary;
             btnInvModeTable.Kind = isChart ? ButtonKind.Secondary : ButtonKind.Primary;
 
-            bool frozen = BeginFreezeRedraw(scrollReports);
+            bool frozen = Ui.BeginFreezeRedraw(scrollReports);
             try
             {
                 if (scrollReports != null)
@@ -5602,7 +5602,7 @@ namespace WmsNative
             }
             finally
             {
-                EndFreezeRedraw(scrollReports, frozen);
+                Ui.EndFreezeRedraw(scrollReports, frozen);
             }
         }
 
@@ -5903,7 +5903,7 @@ namespace WmsNative
             btnModeChart.Kind = isChart ? ButtonKind.Primary : ButtonKind.Secondary;
             btnModeTable.Kind = isChart ? ButtonKind.Secondary : ButtonKind.Primary;
 
-            bool frozen = BeginFreezeRedraw(scrollSalesReports);
+            bool frozen = Ui.BeginFreezeRedraw(scrollSalesReports);
             try
             {
                 if (scrollSalesReports != null)
@@ -5940,7 +5940,7 @@ namespace WmsNative
             }
             finally
             {
-                EndFreezeRedraw(scrollSalesReports, frozen);
+                Ui.EndFreezeRedraw(scrollSalesReports, frozen);
             }
         }
 

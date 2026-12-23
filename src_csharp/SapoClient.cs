@@ -155,24 +155,6 @@ namespace WmsNative
             LocationName = "";
         }
 
-        private static void EnsureTls12()
-        {
-            try
-            {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072);
-            }
-            catch
-            {
-                try
-                {
-                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | SecurityProtocolType.Ssl3;
-                }
-                catch
-                {
-                }
-            }
-        }
-
         private bool ApiRequest(string method, string pathAndQuery, object bodyPayload, out Dictionary<string, object> result, out string error)
         {
             result = null;
@@ -189,7 +171,7 @@ namespace WmsNative
                 return false;
             }
 
-            EnsureTls12();
+            ApiClient.EnsureTls12();
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(baseUrl + pathAndQuery);

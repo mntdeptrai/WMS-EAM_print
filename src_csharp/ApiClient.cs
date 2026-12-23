@@ -22,6 +22,24 @@ namespace WmsNative
             ServicePointManager.Expect100Continue = false;
         }
 
+        internal static void EnsureTls12()
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072);
+            }
+            catch
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | SecurityProtocolType.Ssl3;
+                }
+                catch
+                {
+                }
+            }
+        }
+
         public static ApiClient Instance
         {
             get
@@ -595,22 +613,6 @@ namespace WmsNative
         public List<Dictionary<string, object>> GetWarehouses()
         {
             var res = Request("GET", "/warehouses");
-            if (string.IsNullOrEmpty(res)) return new List<Dictionary<string, object>>();
-            return ExtractList(res);
-        }
-
-        public List<Dictionary<string, object>> GetZones(string warehouseId = null)
-        {
-            var endpoint = string.IsNullOrEmpty(warehouseId) ? "/zones" : "/zones?warehouse_id=" + warehouseId;
-            var res = Request("GET", endpoint);
-            if (string.IsNullOrEmpty(res)) return new List<Dictionary<string, object>>();
-            return ExtractList(res);
-        }
-
-        public List<Dictionary<string, object>> GetRacks(string zoneId = null)
-        {
-            var endpoint = string.IsNullOrEmpty(zoneId) ? "/racks" : "/racks?zone_id=" + zoneId;
-            var res = Request("GET", endpoint);
             if (string.IsNullOrEmpty(res)) return new List<Dictionary<string, object>>();
             return ExtractList(res);
         }

@@ -132,6 +132,8 @@ namespace WmsNative
                 _walEnsured = true;
             }
             ExecNonQueryInternal(db, "PRAGMA synchronous = NORMAL;");
+            ExecNonQueryInternal(db, "PRAGMA temp_store = MEMORY;");
+            ExecNonQueryInternal(db, "PRAGMA cache_size = -16000;");
             return db;
         }
 
@@ -196,38 +198,6 @@ namespace WmsNative
             {
                 sqlite3_finalize(stmt);
             }
-        }
-
-        private static List<string> FindInStockEpcs(IntPtr db, IEnumerable<string> epcs)
-        {
-            var result = new List<string>();
-            if (epcs == null) return result;
-            var all = new List<string>();
-            foreach (var raw in epcs)
-            {
-                string val = (raw ?? "").Trim().ToUpperInvariant();
-                if (!string.IsNullOrEmpty(val)) all.Add(val);
-            }
-            if (all.Count == 0) return result;
-            for (int offset = 0; offset < all.Count; offset += 500)
-            {
-                int count = Math.Min(500, all.Count - offset);
-                var chunk = all.GetRange(offset, count);
-                var ph = new string[count];
-                var args = new object[count];
-                for (int i = 0; i < count; i++)
-                {
-                    ph[i] = "?";
-                    args[i] = chunk[i];
-                }
-                var rows = Query(db, "SELECT rfid_epc FROM assets WHERE rfid_epc IN (" + string.Join(",", ph) + ") AND UPPER(COALESCE(status, '')) = 'IN_STOCK'", args);
-                for (int i = 0; i < rows.Count; i++)
-                {
-                    string epcVal = GetStr(rows[i], "rfid_epc").Trim().ToUpperInvariant();
-                    if (!string.IsNullOrEmpty(epcVal)) result.Add(epcVal);
-                }
-            }
-            return result;
         }
 
         private static List<Dictionary<string, object>> Query(IntPtr db, string sql, params object[] args)
@@ -536,6 +506,9 @@ namespace WmsNative
                         CREATE INDEX IF NOT EXISTS idx_assets_item_id ON assets (item_id);
                         CREATE INDEX IF NOT EXISTS idx_assets_bin_id ON assets (bin_id);
                         CREATE INDEX IF NOT EXISTS idx_assets_receipt_id ON assets (inbound_receipt_id);
+                        CREATE INDEX IF NOT EXISTS idx_assets_status_item ON assets (status, item_id);
+                        CREATE INDEX IF NOT EXISTS idx_assets_status_created ON assets (status, created_at);
+                        CREATE INDEX IF NOT EXISTS idx_assets_status_wh_created ON assets (status, warehouse_id, created_at);
                         CREATE INDEX IF NOT EXISTS idx_items_sku ON items (sku);
                         CREATE INDEX IF NOT EXISTS idx_bins_code ON bins (code);
                         CREATE INDEX IF NOT EXISTS idx_suppliers_code ON suppliers (code);
@@ -816,67 +789,52 @@ namespace WmsNative
                             string whId = queryParams.ContainsKey("warehouse_id") ? queryParams["warehouse_id"].Trim() : "";
                             string mode = queryParams.ContainsKey("mode") ? queryParams["mode"].Trim().ToLowerInvariant() : "7d";
                             DateTime today = DateTime.Today;
-                            var result = new List<Dictionary<string, object>>();
+                            var targets = new List<KeyValuePair<string, string>>();
+                            int prefixLen;
 
                             if (mode == "6m")
                             {
+                                prefixLen = 7;
                                 for (int offset = 5; offset >= 0; offset--)
                                 {
                                     var dt = today.AddMonths(-offset);
-                                    string ym = dt.ToString("yyyy-MM");
-                                    string label = "T" + dt.ToString("MM/yy");
-                                    string sql = "SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total FROM assets WHERE substr(created_at, 1, 7) <= ? AND status = 'IN_STOCK'";
-                                    var r = !string.IsNullOrEmpty(whId)
-                                        ? Query(db, sql + " AND warehouse_id = ?", ym, whId)
-                                        : Query(db, sql, ym);
-                                    int cnt = r.Count > 0 ? GetInt(r[0], "total", 0) : 0;
-                                    result.Add(new Dictionary<string, object>
-                                    {
-                                        { "label", label },
-                                        { "value", cnt },
-                                        { "extra", cnt + " SP" }
-                                    });
-                                }
-                            }
-                            else if (mode == "30d")
-                            {
-                                for (int offset = 29; offset >= 0; offset--)
-                                {
-                                    var dt = today.AddDays(-offset);
-                                    string dStr = dt.ToString("yyyy-MM-dd");
-                                    string label = offset == 0 ? "Hôm nay" : dt.ToString("dd/MM");
-                                    string sql = "SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total FROM assets WHERE substr(created_at, 1, 10) <= ? AND status = 'IN_STOCK'";
-                                    var r = !string.IsNullOrEmpty(whId)
-                                        ? Query(db, sql + " AND warehouse_id = ?", dStr, whId)
-                                        : Query(db, sql, dStr);
-                                    int cnt = r.Count > 0 ? GetInt(r[0], "total", 0) : 0;
-                                    result.Add(new Dictionary<string, object>
-                                    {
-                                        { "label", label },
-                                        { "value", cnt },
-                                        { "extra", cnt + " SP" }
-                                    });
+                                    targets.Add(new KeyValuePair<string, string>(dt.ToString("yyyy-MM"), "T" + dt.ToString("MM/yy")));
                                 }
                             }
                             else
                             {
-                                for (int offset = 6; offset >= 0; offset--)
+                                prefixLen = 10;
+                                int days = mode == "30d" ? 30 : 7;
+                                for (int offset = days - 1; offset >= 0; offset--)
                                 {
                                     var dt = today.AddDays(-offset);
-                                    string dStr = dt.ToString("yyyy-MM-dd");
                                     string label = offset == 0 ? "Hôm nay" : dt.ToString("dd/MM");
-                                    string sql = "SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total FROM assets WHERE substr(created_at, 1, 10) <= ? AND status = 'IN_STOCK'";
-                                    var r = !string.IsNullOrEmpty(whId)
-                                        ? Query(db, sql + " AND warehouse_id = ?", dStr, whId)
-                                        : Query(db, sql, dStr);
-                                    int cnt = r.Count > 0 ? GetInt(r[0], "total", 0) : 0;
-                                    result.Add(new Dictionary<string, object>
-                                    {
-                                        { "label", label },
-                                        { "value", cnt },
-                                        { "extra", cnt + " SP" }
-                                    });
+                                    targets.Add(new KeyValuePair<string, string>(dt.ToString("yyyy-MM-dd"), label));
                                 }
+                            }
+
+                            string sql = "SELECT substr(created_at, 1, " + prefixLen + ") AS bucket, COALESCE(SUM(COALESCE(quantity, 1)), 0) AS qty FROM assets WHERE status = 'IN_STOCK' AND created_at IS NOT NULL" +
+                                (!string.IsNullOrEmpty(whId) ? " AND warehouse_id = ?" : "") +
+                                " GROUP BY bucket ORDER BY bucket ASC";
+                            var bucketRows = !string.IsNullOrEmpty(whId) ? Query(db, sql, whId) : Query(db, sql);
+
+                            var result = new List<Dictionary<string, object>>(targets.Count);
+                            int running = 0;
+                            int idx = 0;
+                            for (int i = 0; i < targets.Count; i++)
+                            {
+                                string target = targets[i].Key;
+                                while (idx < bucketRows.Count && string.CompareOrdinal(GetStr(bucketRows[idx], "bucket"), target) <= 0)
+                                {
+                                    running += GetInt(bucketRows[idx], "qty", 0);
+                                    idx++;
+                                }
+                                result.Add(new Dictionary<string, object>
+                                {
+                                    { "label", targets[i].Value },
+                                    { "value", running },
+                                    { "extra", running + " SP" }
+                                });
                             }
                             return serializer.Serialize(new Dictionary<string, object> { { "data", result }, { "mode", mode } });
                         }

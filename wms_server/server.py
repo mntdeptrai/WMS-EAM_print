@@ -15,12 +15,14 @@ def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA cache_size = -16000")
     return conn
 
 def init_db():
     conn = get_db()
+    conn.execute("PRAGMA journal_mode = WAL")
     with conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS warehouses (
@@ -322,6 +324,11 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_item_id ON assets (item_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_bin_id ON assets (bin_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_receipt_id ON assets (inbound_receipt_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_status_item ON assets (status, item_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_status_created ON assets (status, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_status_wh_created ON assets (status, warehouse_id, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_gdi_gdn_id ON goods_delivery_items (gdn_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sales_created ON sales_orders (created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_items_sku ON items (sku)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bins_code ON bins (code)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_bins_rack_id ON bins (rack_id)")
@@ -339,6 +346,47 @@ def init_db():
 
         conn.commit()
     conn.close()
+
+def compute_inventory_trend(cur, mode, wh_id="", today=None):
+    if today is None:
+        today = datetime.date.today()
+    targets = []
+    if mode == "6m":
+        prefix_len = 7
+        for offset in range(5, -1, -1):
+            year = today.year
+            month = today.month - offset
+            while month <= 0:
+                month += 12
+                year -= 1
+            targets.append((f"{year:04d}-{month:02d}", f"T{month:02d}/{str(year)[2:]}"))
+    else:
+        prefix_len = 10
+        days = 30 if mode == "30d" else 7
+        for offset in range(days - 1, -1, -1):
+            day = today - datetime.timedelta(days=offset)
+            label = "Hôm nay" if offset == 0 else day.strftime("%d/%m")
+            targets.append((day.isoformat(), label))
+
+    params = []
+    wh_cond = ""
+    if wh_id:
+        wh_cond = " AND warehouse_id = ?"
+        params.append(wh_id)
+
+    sql = f"SELECT substr(created_at, 1, {prefix_len}) AS bucket, COALESCE(SUM(COALESCE(quantity, 1)), 0) AS qty FROM assets WHERE status = 'IN_STOCK' AND created_at IS NOT NULL{wh_cond} GROUP BY bucket ORDER BY bucket ASC"
+    rows = cur.execute(sql, params).fetchall()
+
+    result = []
+    running = 0
+    idx = 0
+    n = len(rows)
+    for target, label in targets:
+        while idx < n and rows[idx]["bucket"] <= target:
+            running += int(rows[idx]["qty"] or 0)
+            idx += 1
+        result.append({"label": label, "value": running, "extra": f"{running} SP"})
+    return result
 
 def hash_password(password):
     salt = os.urandom(16)
@@ -783,55 +831,7 @@ class WmsHandler(BaseHTTPRequestHandler):
             elif path == "/api/v1/reports/inventory-trend":
                 wh_id = (query.get("warehouse_id", [""])[0] or "").strip()
                 mode = (query.get("mode", ["7d"])[0] or "7d").strip().lower()
-                today = datetime.date.today()
-                result = []
-                cur = conn.cursor()
-                if mode == "6m":
-                    for offset in range(5, -1, -1):
-                        year = today.year
-                        month = today.month - offset
-                        while month <= 0:
-                            month += 12
-                            year -= 1
-                        ym_target = f"{year:04d}-{month:02d}"
-                        label = f"T{month:02d}/{str(year)[2:]}"
-                        params = [ym_target]
-                        wh_cond = ""
-                        if wh_id:
-                            wh_cond = " AND warehouse_id = ?"
-                            params.append(wh_id)
-                        sql = f"SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total FROM assets WHERE substr(created_at, 1, 7) <= ? AND status = 'IN_STOCK'{wh_cond}"
-                        row = cur.execute(sql, params).fetchone()
-                        cnt = int(row["total"] or 0) if row else 0
-                        result.append({"label": label, "value": cnt, "extra": f"{cnt} SP"})
-                elif mode == "30d":
-                    for offset in range(29, -1, -1):
-                        day = today - datetime.timedelta(days=offset)
-                        d_target = day.isoformat()
-                        label = "Hôm nay" if offset == 0 else day.strftime("%d/%m")
-                        params = [d_target]
-                        wh_cond = ""
-                        if wh_id:
-                            wh_cond = " AND warehouse_id = ?"
-                            params.append(wh_id)
-                        sql = f"SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total FROM assets WHERE substr(created_at, 1, 10) <= ? AND status = 'IN_STOCK'{wh_cond}"
-                        row = cur.execute(sql, params).fetchone()
-                        cnt = int(row["total"] or 0) if row else 0
-                        result.append({"label": label, "value": cnt, "extra": f"{cnt} SP"})
-                else:
-                    for offset in range(6, -1, -1):
-                        day = today - datetime.timedelta(days=offset)
-                        d_target = day.isoformat()
-                        label = "Hôm nay" if offset == 0 else day.strftime("%d/%m")
-                        params = [d_target]
-                        wh_cond = ""
-                        if wh_id:
-                            wh_cond = " AND warehouse_id = ?"
-                            params.append(wh_id)
-                        sql = f"SELECT COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total FROM assets WHERE substr(created_at, 1, 10) <= ? AND status = 'IN_STOCK'{wh_cond}"
-                        row = cur.execute(sql, params).fetchone()
-                        cnt = int(row["total"] or 0) if row else 0
-                        result.append({"label": label, "value": cnt, "extra": f"{cnt} SP"})
+                result = compute_inventory_trend(conn.cursor(), mode, wh_id, datetime.date.today())
                 return self._send_json(200, {"data": result, "mode": mode})
 
             elif path == "/api/v1/goods-deliveries":

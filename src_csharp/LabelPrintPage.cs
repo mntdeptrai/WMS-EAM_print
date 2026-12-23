@@ -193,23 +193,6 @@ namespace WmsNative
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-        [DllImport("user32.dll")]
-        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
-
-        private static bool BeginFreezeRedraw(Control ctrl)
-        {
-            if (ctrl == null || !ctrl.IsHandleCreated || !ctrl.Visible) return false;
-            SendMessage(ctrl.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
-            return true;
-        }
-
-        private static void EndFreezeRedraw(Control ctrl, bool frozen)
-        {
-            if (!frozen || ctrl == null || !ctrl.IsHandleCreated) return;
-            SendMessage(ctrl.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
-            RedrawWindow(ctrl.Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100);
-        }
-
         private void SwitchScreen(int index)
         {
             if (_activeScreen == index && ((index == 0 && _screenPrint.Visible) || (index == 1 && _screenDesign.Visible) || (index == 2 && _screenPrinter.Visible)))
@@ -222,7 +205,7 @@ namespace WmsNative
             _btnNavDesign.Kind = index == 1 ? ButtonKind.Primary : ButtonKind.Secondary;
             _btnNavPrinter.Kind = index == 2 ? ButtonKind.Primary : ButtonKind.Secondary;
 
-            bool frozen = BeginFreezeRedraw(_bodyHost);
+            bool frozen = Ui.BeginFreezeRedraw(_bodyHost);
             _bodyHost.SuspendLayout();
             try
             {
@@ -249,7 +232,7 @@ namespace WmsNative
             finally
             {
                 _bodyHost.ResumeLayout(true);
-                EndFreezeRedraw(_bodyHost, frozen);
+                Ui.EndFreezeRedraw(_bodyHost, frozen);
             }
         }
 

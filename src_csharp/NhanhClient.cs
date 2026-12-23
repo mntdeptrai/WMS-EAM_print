@@ -143,24 +143,6 @@ namespace WmsNative
             DepotName = "";
         }
 
-        private static void EnsureTls12()
-        {
-            try
-            {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072);
-            }
-            catch
-            {
-                try
-                {
-                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | SecurityProtocolType.Ssl3;
-                }
-                catch
-                {
-                }
-            }
-        }
-
         private bool ApiPostRoute(string route, object bodyPayload, out Dictionary<string, object> result, out string error)
         {
             result = null;
@@ -173,7 +155,7 @@ namespace WmsNative
                 return false;
             }
 
-            EnsureTls12();
+            ApiClient.EnsureTls12();
             try
             {
                 string url = _apiBaseUrl + "/v3.0/" + route.TrimStart('/')

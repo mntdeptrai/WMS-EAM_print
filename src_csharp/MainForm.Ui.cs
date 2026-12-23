@@ -228,23 +228,6 @@ namespace WmsNative
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-        [DllImport("user32.dll")]
-        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
-
-        private static bool BeginFreezeRedraw(Control ctrl)
-        {
-            if (ctrl == null || !ctrl.IsHandleCreated || !ctrl.Visible) return false;
-            SendMessage(ctrl.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
-            return true;
-        }
-
-        private static void EndFreezeRedraw(Control ctrl, bool frozen)
-        {
-            if (!frozen || ctrl == null || !ctrl.IsHandleCreated) return;
-            SendMessage(ctrl.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
-            RedrawWindow(ctrl.Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100);
-        }
-
         protected override void WndProc(ref Message m)
         {
             const int WM_DEVICECHANGE = 0x0219;
@@ -425,7 +408,7 @@ namespace WmsNative
             if (_activePagePanel != targetPanel)
             {
                 contentPanel.SuspendLayout();
-                bool frozen = BeginFreezeRedraw(contentPanel);
+                bool frozen = Ui.BeginFreezeRedraw(contentPanel);
                 try
                 {
                     if (_activePagePanel != null) _activePagePanel.Visible = false;
@@ -440,7 +423,7 @@ namespace WmsNative
                 finally
                 {
                     contentPanel.ResumeLayout(true);
-                    EndFreezeRedraw(contentPanel, frozen);
+                    Ui.EndFreezeRedraw(contentPanel, frozen);
                 }
             }
 
@@ -3021,7 +3004,7 @@ namespace WmsNative
                     _configSubTabButtons[i].Kind = (i == tabIndex) ? ButtonKind.Primary : ButtonKind.Secondary;
                 }
             }
-            bool frozen = BeginFreezeRedraw(_configScrollBody);
+            bool frozen = Ui.BeginFreezeRedraw(_configScrollBody);
             try
             {
                 if (_configScrollBody != null) _configScrollBody.SuspendLayout();
@@ -3045,7 +3028,7 @@ namespace WmsNative
             }
             finally
             {
-                EndFreezeRedraw(_configScrollBody, frozen);
+                Ui.EndFreezeRedraw(_configScrollBody, frozen);
             }
         }
 

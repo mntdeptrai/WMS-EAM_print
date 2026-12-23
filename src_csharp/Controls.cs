@@ -2199,42 +2199,6 @@ namespace WmsNative
         }
     }
 
-    public class ServerStatus : Control
-    {
-        private bool _online;
-        private bool _known;
-
-        public ServerStatus()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Height = 54;
-        }
-
-        public void SetState(bool online)
-        {
-            _known = true;
-            _online = online;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            Gfx.Smooth(g);
-            float s = g.DpiX / 96f;
-            g.Clear(Theme.Rail);
-            using (var pen = new Pen(Theme.RailHairline, 1f)) g.DrawLine(pen, 8f * s, 0f, Width - 8f * s, 0f);
-            Color dot = !_known ? Theme.Faint : (_online ? Color.FromArgb(74, 210, 120) : Color.FromArgb(248, 113, 113));
-            float dotSz = 8f * s;
-            using (var brush = new SolidBrush(dot)) g.FillEllipse(brush, 20f * s, Height / 2f - dotSz / 2f, dotSz, dotSz);
-            string state = !_known ? "Đang kiểm tra" : (_online ? "Đã kết nối" : "Mất kết nối");
-            float textX = 38f * s;
-            float textW = Math.Max(10f, Width - 44f * s);
-            Gfx.DrawSmoothText(g, "Máy chủ dữ liệu", Theme.Caption, new RectangleF(textX, 7f * s, textW, 19f * s), Theme.Muted, StringAlignment.Near, StringAlignment.Center, true);
-            Gfx.DrawSmoothText(g, state, Theme.Label, new RectangleF(textX, 27f * s, textW, 21f * s), Theme.Ink, StringAlignment.Near, StringAlignment.Center, true);
-        }
-    }
-
     public class Toast : Control
     {
         private readonly System.Windows.Forms.Timer _timer;
@@ -2483,6 +2447,23 @@ namespace WmsNative
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForSystem();
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        public static bool BeginFreezeRedraw(Control ctrl)
+        {
+            if (ctrl == null || !ctrl.IsHandleCreated || !ctrl.Visible) return false;
+            SendMessage(ctrl.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }
+
+        public static void EndFreezeRedraw(Control ctrl, bool frozen)
+        {
+            if (!frozen || ctrl == null || !ctrl.IsHandleCreated) return;
+            SendMessage(ctrl.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+            RedrawWindow(ctrl.Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100);
+        }
 
         public static EventHandler Debounced(Action action, int delayMs = 220)
         {

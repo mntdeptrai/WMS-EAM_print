@@ -182,24 +182,6 @@ namespace WmsNative
             });
         }
 
-        private static void EnsureTls12()
-        {
-            try
-            {
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)(48 | 192 | 768 | 3072);
-            }
-            catch
-            {
-                try
-                {
-                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | SecurityProtocolType.Ssl3;
-                }
-                catch
-                {
-                }
-            }
-        }
-
         public bool GetAccessToken(bool forceRefresh, out string token, out string error)
         {
             token = "";
@@ -225,7 +207,7 @@ namespace WmsNative
                     return true;
                 }
 
-                EnsureTls12();
+                ApiClient.EnsureTls12();
                 try
                 {
                     string formBody = "scopes=PublicApi.Access&grant_type=client_credentials&client_id="
@@ -286,7 +268,7 @@ namespace WmsNative
             string token;
             if (!GetAccessToken(false, out token, out error)) return false;
 
-            EnsureTls12();
+            ApiClient.EnsureTls12();
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(_apiBaseUrl + pathAndQuery);
@@ -340,7 +322,7 @@ namespace WmsNative
             string token;
             if (!GetAccessToken(false, out token, out error)) return false;
 
-            EnsureTls12();
+            ApiClient.EnsureTls12();
             try
             {
                 string json = _serializer.Serialize(bodyObj);

@@ -1,4 +1,4 @@
-name: Release Desktop (macOS & Windows)
+name: Release Desktop & PDA (macOS, Windows, Android)
 
 on:
   push:
@@ -71,3 +71,39 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: gh release upload "${{ github.ref_name }}" "publish/WMS-EAM-Windows-Setup.exe" --clobber
+
+  build-pda:
+    needs: build-macos
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Android PDA Release APK
+        working-directory: pda_utouch2
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../WMS-EAM-PDA.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-pda-apk
+          path: WMS-EAM-PDA.apk
+
+      - name: Attach PDA APK to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" "WMS-EAM-PDA.apk" --clobber

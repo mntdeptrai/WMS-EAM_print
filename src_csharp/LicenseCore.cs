@@ -919,6 +919,7 @@ namespace WmsNative
             if ((TryParseUtc(cert.lastSeenUtc, out lastSeen) && nowUtc < lastSeen.AddHours(-2)) ||
                 (shadowLastSeen.HasValue && nowUtc < shadowLastSeen.Value.AddHours(-2)))
             {
+                RustPrintCore.ClearLicense();
                 reason = "Đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ giờ và kết nối Internet để xác thực bản quyền.";
                 return false;
             }
@@ -926,6 +927,7 @@ namespace WmsNative
             DateTime expDate;
             if (!TryParseDate(cert.expiresAt, out expDate) || nowUtc.Date > expDate.Date)
             {
+                RustPrintCore.ClearLicense();
                 reason = "Bản quyền ứng dụng đã hết hạn (" + cert.expiresAt + ").";
                 return false;
             }
@@ -933,7 +935,15 @@ namespace WmsNative
             DateTime offlineUntil;
             if (!TryParseUtc(cert.offlineUntilUtc, out offlineUntil) || nowUtc > offlineUntil)
             {
+                RustPrintCore.ClearLicense();
                 reason = "Đã hết thời gian chạy offline (" + cert.offlineGraceDays + " ngày). Vui lòng kết nối Internet để xác thực lại bản quyền.";
+                return false;
+            }
+
+            if (!RustPrintCore.VerifyLicenseV2(_json.Serialize(cert), machineId, ProductCode, ToUnixSeconds(nowUtc)))
+            {
+                RustPrintCore.ClearLicense();
+                reason = "Bản quyền không hợp lệ ở lõi bảo mật native.";
                 return false;
             }
 

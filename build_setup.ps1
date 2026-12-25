@@ -44,7 +44,7 @@ if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+)') 
 }
 $asmInfoPath = Join-Path $srcDir "AssemblyInfo.cs"
 if (Test-Path $asmInfoPath) {
-    $asmContent = Get-Content $asmInfoPath -Raw
+    $asmContent = Get-Content $asmInfoPath -Raw -Encoding UTF8
     $asmContent = [regex]::Replace($asmContent, 'AssemblyVersion\("[^"]+"\)', ('AssemblyVersion("' + $verStr + '.0")'))
     $asmContent = [regex]::Replace($asmContent, 'AssemblyFileVersion\("[^"]+"\)', ('AssemblyFileVersion("' + $verStr + '.0")'))
     Set-Content -Path $asmInfoPath -Value $asmContent -Encoding UTF8 -NoNewline

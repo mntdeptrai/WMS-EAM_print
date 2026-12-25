@@ -487,6 +487,28 @@ namespace WmsNative
                             target_customers TEXT DEFAULT '[]',
                             created_at TEXT NOT NULL
                         );
+                        CREATE TABLE IF NOT EXISTS inbound_order_items (
+                            id TEXT PRIMARY KEY,
+                            order_id TEXT NOT NULL,
+                            item_id TEXT,
+                            sku TEXT NOT NULL,
+                            name TEXT DEFAULT '',
+                            required_qty INTEGER NOT NULL DEFAULT 1,
+                            received_qty INTEGER NOT NULL DEFAULT 0,
+                            expected_epcs_json TEXT DEFAULT '[]',
+                            received_epcs_json TEXT DEFAULT '[]'
+                        );
+                        CREATE TABLE IF NOT EXISTS inbound_orders (
+                            id TEXT PRIMARY KEY,
+                            code TEXT NOT NULL UNIQUE,
+                            supplier_id TEXT,
+                            supplier_name TEXT DEFAULT '',
+                            notes TEXT DEFAULT '',
+                            status TEXT NOT NULL DEFAULT 'PENDING',
+                            total_required INTEGER NOT NULL DEFAULT 0,
+                            total_received INTEGER NOT NULL DEFAULT 0,
+                            created_at TEXT NOT NULL
+                        );
                         CREATE TABLE IF NOT EXISTS inbound_receipts (
                             id TEXT PRIMARY KEY,
                             code TEXT NOT NULL UNIQUE,
@@ -1050,6 +1072,47 @@ namespace WmsNative
                                 string oid = GetStr(orders[i], "id");
                                 List<Dictionary<string, object>> lines;
                                 if (!byOrder.TryGetValue(oid, out lines)) lines = new List<Dictionary<string, object>>();
+                                orders[i]["items"] = lines;
+                                orders[i]["line_count"] = lines.Count;
+                            }
+                            return serializer.Serialize(new Dictionary<string, object> { { "data", orders } });
+                        }
+                        if (path == "/api/v1/inbound-orders")
+                        {
+                            var orders = Query(db, @"
+                                SELECT id, code, COALESCE(supplier_id, '') AS supplier_id, COALESCE(supplier_name, '') AS supplier_name,
+                                       COALESCE(notes, '') AS notes, COALESCE(status, 'PENDING') AS status,
+                                       total_required, total_received, created_at
+                                FROM inbound_orders
+                                ORDER BY created_at DESC
+                                LIMIT 200
+                            ");
+                            var itemRows = Query(db, @"
+                                SELECT ioi.id, ioi.order_id, COALESCE(ioi.item_id, '') AS item_id, ioi.sku,
+                                       COALESCE(NULLIF(ioi.name, ''), COALESCE(i.name, ioi.sku)) AS name,
+                                       ioi.required_qty, ioi.received_qty,
+                                       COALESCE(ioi.expected_epcs_json, '[]') AS expected_epcs_json,
+                                       COALESCE(ioi.received_epcs_json, '[]') AS received_epcs_json
+                                FROM inbound_order_items ioi
+                                LEFT JOIN items i ON ioi.item_id = i.id
+                                ORDER BY ioi.rowid ASC
+                            ");
+                            var byOrder = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < itemRows.Count; i++)
+                            {
+                                var d = itemRows[i];
+                                try { d["expected_epcs"] = serializer.Deserialize<object[]>(GetStr(d, "expected_epcs_json")) ?? new object[0]; }
+                                catch { d["expected_epcs"] = new object[0]; }
+                                try { d["received_epcs"] = serializer.Deserialize<object[]>(GetStr(d, "received_epcs_json")) ?? new object[0]; }
+                                catch { d["received_epcs"] = new object[0]; }
+                                string oId = GetStr(d, "order_id");
+                                if (!byOrder.ContainsKey(oId)) byOrder[oId] = new List<Dictionary<string, object>>();
+                                byOrder[oId].Add(d);
+                            }
+                            for (int i = 0; i < orders.Count; i++)
+                            {
+                                string oId = GetStr(orders[i], "id");
+                                var lines = byOrder.ContainsKey(oId) ? byOrder[oId] : new List<Dictionary<string, object>>();
                                 orders[i]["items"] = lines;
                                 orders[i]["line_count"] = lines.Count;
                             }
@@ -1992,6 +2055,428 @@ namespace WmsNative
                             Execute(db, "INSERT INTO customers (id, code, name, phone, address, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                                 cid, code, name, phone, address, notes, now);
                             return serializer.Serialize(new Dictionary<string, object> { { "success", true }, { "id", cid }, { "code", code }, { "name", name } });
+                        }
+
+                        if (path == "/api/v1/inbound-orders")
+                        {
+                            string code = GetStr(body, "code").Trim().ToUpperInvariant();
+                            if (string.IsNullOrEmpty(code)) code = "PO-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                            if (Query(db, "SELECT id FROM inbound_orders WHERE UPPER(code) = ?", code).Count > 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Mã đơn PO " + code + " đã tồn tại." } });
+                            }
+                            string supplierId = GetStr(body, "supplier_id").Trim();
+                            string supplierName = GetStr(body, "supplier_name").Trim();
+                            string notes = GetStr(body, "notes").Trim();
+                            object[] rawItems = null;
+                            if (body != null && body.ContainsKey("items")) rawItems = body["items"] as object[];
+                            if (rawItems == null && body != null && body.ContainsKey("lines")) rawItems = body["lines"] as object[];
+                            if (rawItems == null || rawItems.Length == 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Đơn PO phải có ít nhất 1 dòng sản phẩm." } });
+                            }
+
+                            string now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss");
+                            var allItemsRows = Query(db, "SELECT id, sku, name FROM items");
+                            var itemIdBySku = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            var itemNameBySku = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < allItemsRows.Count; i++)
+                            {
+                                string s = GetStr(allItemsRows[i], "sku").Trim().ToUpperInvariant();
+                                if (!string.IsNullOrEmpty(s))
+                                {
+                                    itemIdBySku[s] = GetStr(allItemsRows[i], "id");
+                                    itemNameBySku[s] = GetStr(allItemsRows[i], "name");
+                                }
+                            }
+
+                            var merged = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+                            var orderKeys = new List<string>();
+                            for (int i = 0; i < rawItems.Length; i++)
+                            {
+                                var it = rawItems[i] as Dictionary<string, object>;
+                                if (it == null) continue;
+                                string sku = GetStr(it, "sku").Trim();
+                                if (string.IsNullOrEmpty(sku)) continue;
+                                string skuKey = sku.ToUpperInvariant();
+                                string name = GetStr(it, "name").Trim();
+                                if (string.IsNullOrEmpty(name)) name = GetStr(it, "product_name").Trim();
+                                int qty = GetInt(it, "required_qty", 0);
+                                if (qty <= 0) qty = GetInt(it, "quantity", 1);
+                                if (qty < 1) qty = 1;
+                                var expEpcs = new List<string>();
+                                var expSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                object[] rawExp = it.ContainsKey("expected_epcs") ? (it["expected_epcs"] as object[]) : (it.ContainsKey("epcs") ? (it["epcs"] as object[]) : null);
+                                if (rawExp != null)
+                                {
+                                    for (int j = 0; j < rawExp.Length; j++)
+                                    {
+                                        string ev = Convert.ToString(rawExp[j] ?? "").Trim().ToUpperInvariant();
+                                        if (!string.IsNullOrEmpty(ev) && expSeen.Add(ev)) expEpcs.Add(ev);
+                                    }
+                                }
+                                if (expEpcs.Count > 0 && qty < expEpcs.Count) qty = expEpcs.Count;
+                                if (!merged.ContainsKey(skuKey))
+                                {
+                                    orderKeys.Add(skuKey);
+                                    merged[skuKey] = new Dictionary<string, object>
+                                    {
+                                        { "item_id", GetStr(it, "item_id").Trim() },
+                                        { "sku", sku },
+                                        { "name", name },
+                                        { "required_qty", qty },
+                                        { "expected_epcs", expEpcs }
+                                    };
+                                }
+                                else
+                                {
+                                    var entry = merged[skuKey];
+                                    entry["required_qty"] = Convert.ToInt32(entry["required_qty"]) + qty;
+                                    if (string.IsNullOrEmpty(Convert.ToString(entry["name"])) && !string.IsNullOrEmpty(name)) entry["name"] = name;
+                                    var existingE = entry["expected_epcs"] as List<string>;
+                                    var existingSet = new HashSet<string>(existingE, StringComparer.OrdinalIgnoreCase);
+                                    for (int j = 0; j < expEpcs.Count; j++)
+                                    {
+                                        if (existingSet.Add(expEpcs[j])) existingE.Add(expEpcs[j]);
+                                    }
+                                }
+                            }
+                            if (orderKeys.Count == 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Không có dòng sản phẩm hợp lệ (thiếu mã SKU)." } });
+                            }
+
+                            string orderId = Guid.NewGuid().ToString();
+                            int totalRequired = 0;
+                            Execute(db, "BEGIN IMMEDIATE");
+                            try
+                            {
+                                for (int i = 0; i < orderKeys.Count; i++)
+                                {
+                                    string skuKey = orderKeys[i];
+                                    var entry = merged[skuKey];
+                                    string sku = Convert.ToString(entry["sku"]);
+                                    string name = Convert.ToString(entry["name"]);
+                                    if (itemIdBySku.ContainsKey(skuKey))
+                                    {
+                                        entry["item_id"] = itemIdBySku[skuKey];
+                                        if (string.IsNullOrEmpty(name)) entry["name"] = itemNameBySku[skuKey];
+                                    }
+                                    else
+                                    {
+                                        string newItemId = Guid.NewGuid().ToString();
+                                        string itemName = string.IsNullOrEmpty(name) ? sku : name;
+                                        Execute(db, "INSERT INTO items (id, sku, barcode, name, unit, retail_price, cost_price, image_url, created_at) VALUES (?, ?, ?, ?, 'Cái', 0, 0, '', ?)",
+                                            newItemId, sku, sku, itemName, now);
+                                        entry["item_id"] = newItemId;
+                                        entry["name"] = itemName;
+                                        itemIdBySku[skuKey] = newItemId;
+                                        itemNameBySku[skuKey] = itemName;
+                                    }
+                                    totalRequired += Convert.ToInt32(entry["required_qty"]);
+                                }
+                                Execute(db, "INSERT INTO inbound_orders (id, code, supplier_id, supplier_name, notes, status, total_required, total_received, created_at) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, 0, ?)",
+                                    orderId, code, string.IsNullOrEmpty(supplierId) ? null : (object)supplierId, supplierName, notes, totalRequired, now);
+                                for (int i = 0; i < orderKeys.Count; i++)
+                                {
+                                    var entry = merged[orderKeys[i]];
+                                    Execute(db, "INSERT INTO inbound_order_items (id, order_id, item_id, sku, name, required_qty, received_qty, expected_epcs_json, received_epcs_json) VALUES (?, ?, ?, ?, ?, ?, 0, ?, '[]')",
+                                        Guid.NewGuid().ToString(), orderId, Convert.ToString(entry["item_id"]), Convert.ToString(entry["sku"]), Convert.ToString(entry["name"]),
+                                        Convert.ToInt32(entry["required_qty"]), serializer.Serialize(entry["expected_epcs"]));
+                                }
+                                Execute(db, "COMMIT");
+                            }
+                            catch
+                            {
+                                try { Execute(db, "ROLLBACK"); } catch { }
+                                throw;
+                            }
+                            return serializer.Serialize(new Dictionary<string, object> { { "success", true }, { "id", orderId }, { "code", code }, { "total_required", totalRequired } });
+                        }
+
+                        if (path.StartsWith("/api/v1/inbound-orders/") && path.EndsWith("/receive"))
+                        {
+                            string ordId = Uri.UnescapeDataString(path.Substring("/api/v1/inbound-orders/".Length, path.Length - "/api/v1/inbound-orders/".Length - "/receive".Length));
+                            var ordRows = Query(db, "SELECT id, code, COALESCE(supplier_id, '') AS supplier_id, COALESCE(supplier_name, '') AS supplier_name, COALESCE(status, 'PENDING') AS status, total_required, total_received FROM inbound_orders WHERE id = ? OR UPPER(code) = ?",
+                                ordId, ordId.ToUpperInvariant());
+                            if (ordRows.Count == 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Không tìm thấy đơn PO." } });
+                            }
+                            var ordRow = ordRows[0];
+                            if (GetStr(ordRow, "status").Trim().ToUpperInvariant() == "COMPLETED")
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Đơn PO này đã hoàn tất nhập kho." } });
+                            }
+                            string realOrdId = GetStr(ordRow, "id");
+                            string poCode = GetStr(ordRow, "code");
+                            string supplierId = GetStr(body, "supplier_id").Trim();
+                            if (string.IsNullOrEmpty(supplierId)) supplierId = GetStr(ordRow, "supplier_id").Trim();
+                            string supplierName = GetStr(body, "supplier_name").Trim();
+                            if (string.IsNullOrEmpty(supplierName)) supplierName = GetStr(ordRow, "supplier_name").Trim();
+                            string notes = GetStr(body, "notes").Trim();
+                            if (string.IsNullOrEmpty(notes)) notes = "Nhập kho theo PO " + poCode;
+                            string defaultWhId = GetStr(body, "warehouse_id").Trim();
+                            if (string.IsNullOrEmpty(defaultWhId))
+                            {
+                                var whDef = Query(db, "SELECT id FROM warehouses ORDER BY created_at ASC LIMIT 1");
+                                if (whDef.Count > 0) defaultWhId = GetStr(whDef[0], "id").Trim();
+                            }
+                            object[] rawLines = (body != null && body.ContainsKey("lines")) ? (body["lines"] as object[]) : null;
+
+                            var poItems = Query(db, "SELECT id, COALESCE(item_id, '') AS item_id, sku, name, required_qty, received_qty, COALESCE(received_epcs_json, '[]') AS received_epcs_json FROM inbound_order_items WHERE order_id = ?", realOrdId);
+                            var poBySku = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+                            var poByItemId = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < poItems.Count; i++)
+                            {
+                                string s = GetStr(poItems[i], "sku").Trim().ToUpperInvariant();
+                                string iid = GetStr(poItems[i], "item_id").Trim();
+                                if (!string.IsNullOrEmpty(s)) poBySku[s] = poItems[i];
+                                if (!string.IsNullOrEmpty(iid)) poByItemId[iid] = poItems[i];
+                            }
+
+                            var allItemsRows = Query(db, "SELECT id, sku, name FROM items");
+                            var itemBySku = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            var itemLabelMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < allItemsRows.Count; i++)
+                            {
+                                string iid = GetStr(allItemsRows[i], "id");
+                                string isku = GetStr(allItemsRows[i], "sku").Trim();
+                                string iname = GetStr(allItemsRows[i], "name").Trim();
+                                if (!string.IsNullOrEmpty(isku)) itemBySku[isku.ToUpperInvariant()] = iid;
+                                itemLabelMap[iid] = string.IsNullOrEmpty(isku) ? iname : (isku + " · " + iname);
+                            }
+                            var allBinsRows = Query(db, "SELECT id, code, COALESCE(warehouse_id, '') AS warehouse_id FROM bins");
+                            var binByCode = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            var binCodeMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            var binWhMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < allBinsRows.Count; i++)
+                            {
+                                string bid = GetStr(allBinsRows[i], "id");
+                                string bcode = GetStr(allBinsRows[i], "code").Trim();
+                                if (!string.IsNullOrEmpty(bcode)) binByCode[bcode.ToUpperInvariant()] = bid;
+                                binCodeMap[bid] = bcode;
+                                binWhMap[bid] = GetStr(allBinsRows[i], "warehouse_id").Trim();
+                            }
+
+                            var preparedLines = new List<Dictionary<string, object>>();
+                            var globalEpcSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            var allEpcsList = new List<string>();
+                            int totalReceiptQty = 0;
+                            if (rawLines != null)
+                            {
+                                for (int i = 0; i < rawLines.Length; i++)
+                                {
+                                    var line = rawLines[i] as Dictionary<string, object>;
+                                    if (line == null) continue;
+                                    string itemId = GetStr(line, "item_id").Trim();
+                                    string sku = GetStr(line, "sku").Trim().ToUpperInvariant();
+                                    if (string.IsNullOrEmpty(itemId) && !string.IsNullOrEmpty(sku) && itemBySku.ContainsKey(sku)) itemId = itemBySku[sku];
+                                    if (string.IsNullOrEmpty(itemId)) continue;
+                                    string binId = GetStr(line, "bin_id").Trim();
+                                    string binCode = GetStr(line, "bin_code").Trim().ToUpperInvariant();
+                                    if (string.IsNullOrEmpty(binId) && !string.IsNullOrEmpty(binCode) && binByCode.ContainsKey(binCode)) binId = binByCode[binCode];
+                                    if (string.IsNullOrEmpty(binCode) && !string.IsNullOrEmpty(binId) && binCodeMap.ContainsKey(binId)) binCode = binCodeMap[binId];
+                                    string whId = GetStr(line, "warehouse_id").Trim();
+                                    if (string.IsNullOrEmpty(whId) && !string.IsNullOrEmpty(binId) && binWhMap.ContainsKey(binId)) whId = binWhMap[binId];
+                                    if (string.IsNullOrEmpty(whId)) whId = defaultWhId;
+
+                                    var lineEpcs = new List<string>();
+                                    var lineEntries = new List<Dictionary<string, object>>();
+                                    object[] rawEpcItems = line.ContainsKey("epc_items") ? (line["epc_items"] as object[]) : null;
+                                    if (rawEpcItems != null && rawEpcItems.Length > 0)
+                                    {
+                                        for (int j = 0; j < rawEpcItems.Length; j++)
+                                        {
+                                            var entry = rawEpcItems[j] as Dictionary<string, object>;
+                                            if (entry == null) continue;
+                                            string epc = GetStr(entry, "epc").Trim().ToUpperInvariant();
+                                            if (string.IsNullOrEmpty(epc)) epc = GetStr(entry, "rfid_epc").Trim().ToUpperInvariant();
+                                            if (string.IsNullOrEmpty(epc) || !globalEpcSeen.Add(epc)) continue;
+                                            int qty = Math.Max(1, GetInt(entry, "quantity", 1));
+                                            int isBulk = (GetInt(entry, "is_bulk", 0) == 1 || qty > 1 || string.Equals(GetStr(entry, "is_bulk"), "true", StringComparison.OrdinalIgnoreCase)) ? 1 : 0;
+                                            lineEpcs.Add(epc);
+                                            lineEntries.Add(new Dictionary<string, object> { { "epc", epc }, { "quantity", qty }, { "is_bulk", isBulk } });
+                                            allEpcsList.Add(epc);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        object[] rawEpcs = line.ContainsKey("epcs") ? (line["epcs"] as object[]) : null;
+                                        if (rawEpcs != null)
+                                        {
+                                            for (int j = 0; j < rawEpcs.Length; j++)
+                                            {
+                                                string epc = Convert.ToString(rawEpcs[j] ?? "").Trim().ToUpperInvariant();
+                                                if (string.IsNullOrEmpty(epc) || !globalEpcSeen.Add(epc)) continue;
+                                                lineEpcs.Add(epc);
+                                                lineEntries.Add(new Dictionary<string, object> { { "epc", epc }, { "quantity", 1 }, { "is_bulk", 0 } });
+                                                allEpcsList.Add(epc);
+                                            }
+                                        }
+                                    }
+                                    if (lineEntries.Count == 0) continue;
+                                    int lineQty = 0;
+                                    for (int j = 0; j < lineEntries.Count; j++) lineQty += Convert.ToInt32(lineEntries[j]["quantity"]);
+                                    totalReceiptQty += lineQty;
+                                    preparedLines.Add(new Dictionary<string, object>
+                                    {
+                                        { "item_id", itemId },
+                                        { "sku", sku },
+                                        { "bin_id", binId },
+                                        { "bin_code", binCode },
+                                        { "warehouse_id", whId },
+                                        { "epcs", lineEpcs },
+                                        { "epc_entries", lineEntries },
+                                        { "total_qty", lineQty }
+                                    });
+                                }
+                            }
+                            if (preparedLines.Count == 0 || allEpcsList.Count == 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Chưa có thẻ RFID nào để xác nhận nhập theo PO." } });
+                            }
+
+                            var existingMap = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+                            var phParts = new string[allEpcsList.Count];
+                            var epcParams = new object[allEpcsList.Count];
+                            for (int i = 0; i < allEpcsList.Count; i++) { phParts[i] = "?"; epcParams[i] = allEpcsList[i]; }
+                            var exRows = Query(db, "SELECT rfid_epc, status, COALESCE(item_id, '') AS item_id, COALESCE(quantity, 1) AS quantity, COALESCE(is_bulk, 0) AS is_bulk FROM assets WHERE rfid_epc IN (" + string.Join(",", phParts) + ")", epcParams);
+                            for (int i = 0; i < exRows.Count; i++) existingMap[GetStr(exRows[i], "rfid_epc").ToUpperInvariant()] = exRows[i];
+
+                            var inStockEpcs = new List<string>();
+                            var conflictEpcs = new List<string>();
+                            for (int i = 0; i < preparedLines.Count; i++)
+                            {
+                                string plItemId = Convert.ToString(preparedLines[i]["item_id"]);
+                                var entries = preparedLines[i]["epc_entries"] as List<Dictionary<string, object>>;
+                                for (int j = 0; j < entries.Count; j++)
+                                {
+                                    string epcVal = Convert.ToString(entries[j]["epc"]);
+                                    if (!existingMap.ContainsKey(epcVal)) continue;
+                                    var ex = existingMap[epcVal];
+                                    string exItem = GetStr(ex, "item_id").Trim();
+                                    if (!string.IsNullOrEmpty(exItem) && !string.IsNullOrEmpty(plItemId) && !string.Equals(exItem, plItemId, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        if (!conflictEpcs.Contains(epcVal)) conflictEpcs.Add(epcVal);
+                                        continue;
+                                    }
+                                    if (string.Equals(GetStr(ex, "status").Trim(), "IN_STOCK", StringComparison.OrdinalIgnoreCase) && Convert.ToInt32(entries[j]["is_bulk"]) == 0)
+                                    {
+                                        if (!inStockEpcs.Contains(epcVal)) inStockEpcs.Add(epcVal);
+                                    }
+                                }
+                            }
+                            if (conflictEpcs.Count > 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Thẻ RFID đã gắn với mặt hàng khác: " + string.Join(", ", conflictEpcs.GetRange(0, Math.Min(5, conflictEpcs.Count)).ToArray()) } });
+                            }
+                            if (inStockEpcs.Count > 0)
+                            {
+                                return serializer.Serialize(new Dictionary<string, object> { { "success", false }, { "error", "Thẻ RFID đã có trong kho, không thể nhập lại: " + string.Join(", ", inStockEpcs.GetRange(0, Math.Min(5, inStockEpcs.Count)).ToArray()) } });
+                            }
+
+                            string receiptId = Guid.NewGuid().ToString();
+                            string now = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss");
+                            string receiptCode = "PN-" + poCode + "-" + DateTime.Now.ToString("HHmmss");
+                            if (Query(db, "SELECT id FROM inbound_receipts WHERE UPPER(code) = ?", receiptCode.ToUpperInvariant()).Count > 0)
+                            {
+                                receiptCode = receiptCode + "-" + receiptId.Substring(0, 4).ToUpperInvariant();
+                            }
+                            object dbSupplierId = string.IsNullOrEmpty(supplierId) ? null : (object)supplierId;
+                            int newTotalReceived = GetInt(ordRow, "total_received", 0) + totalReceiptQty;
+                            int totalReq = GetInt(ordRow, "total_required", 0);
+                            string newStatus = (totalReq > 0 && newTotalReceived >= totalReq) ? "COMPLETED" : "PROCESSING";
+
+                            Execute(db, "BEGIN IMMEDIATE");
+                            try
+                            {
+                                Execute(db, "INSERT INTO inbound_receipts (id, code, supplier_id, supplier_name, notes, total_items, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                    receiptId, receiptCode, dbSupplierId, supplierName, notes, totalReceiptQty, now);
+                                for (int i = 0; i < preparedLines.Count; i++)
+                                {
+                                    var pl = preparedLines[i];
+                                    string itemId = Convert.ToString(pl["item_id"]);
+                                    string binId = Convert.ToString(pl["bin_id"]);
+                                    object dbBinId = string.IsNullOrEmpty(binId) ? null : (object)binId;
+                                    string dbWhId = Convert.ToString(pl["warehouse_id"]);
+                                    if (string.IsNullOrEmpty(dbWhId)) dbWhId = defaultWhId;
+                                    string itemLabel = itemLabelMap.ContainsKey(itemId) ? itemLabelMap[itemId] : itemId;
+                                    var lineEpcs = pl["epcs"] as List<string>;
+                                    int lineQty = Convert.ToInt32(pl["total_qty"]);
+                                    Execute(db, "INSERT INTO inbound_receipt_items (id, receipt_id, item_id, bin_id, bin_code, quantity, epcs_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                        Guid.NewGuid().ToString(), receiptId, itemId, dbBinId, Convert.ToString(pl["bin_code"]), lineQty, serializer.Serialize(lineEpcs));
+
+                                    var entries = pl["epc_entries"] as List<Dictionary<string, object>>;
+                                    for (int j = 0; j < entries.Count; j++)
+                                    {
+                                        string epc = Convert.ToString(entries[j]["epc"]);
+                                        int qty = Convert.ToInt32(entries[j]["quantity"]);
+                                        int isBulk = Convert.ToInt32(entries[j]["is_bulk"]);
+                                        string assetName = itemLabel + " #" + epc;
+                                        if (existingMap.ContainsKey(epc))
+                                        {
+                                            var ex = existingMap[epc];
+                                            if (isBulk == 1 && string.Equals(GetStr(ex, "status").Trim(), "IN_STOCK", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                Execute(db, "UPDATE assets SET item_id = ?, name = ?, warehouse_id = COALESCE(NULLIF(?, ''), warehouse_id), bin_id = COALESCE(?, bin_id), quantity = COALESCE(quantity, 0) + ?, is_bulk = 1, status = 'IN_STOCK', notes = ?, supplier_id = COALESCE(NULLIF(?, ''), supplier_id), supplier_name = COALESCE(NULLIF(?, ''), supplier_name), inbound_receipt_id = ?, inbound_receipt_code = ?, updated_at = ? WHERE rfid_epc = ?",
+                                                    itemId, assetName, dbWhId, dbBinId, qty, notes, dbSupplierId, supplierName, receiptId, receiptCode, now, epc);
+                                            }
+                                            else
+                                            {
+                                                Execute(db, "UPDATE assets SET item_id = ?, name = ?, warehouse_id = COALESCE(NULLIF(?, ''), warehouse_id), bin_id = ?, quantity = ?, is_bulk = ?, status = 'IN_STOCK', notes = ?, supplier_id = COALESCE(NULLIF(?, ''), supplier_id), supplier_name = COALESCE(NULLIF(?, ''), supplier_name), inbound_receipt_id = ?, inbound_receipt_code = ?, updated_at = ? WHERE rfid_epc = ?",
+                                                    itemId, assetName, dbWhId, dbBinId, qty, isBulk, notes, dbSupplierId, supplierName, receiptId, receiptCode, now, epc);
+                                            }
+                                        }
+                                        else
+                                        {
+                                            Execute(db, "INSERT INTO assets (id, code, name, item_id, warehouse_id, bin_id, serial_number, rfid_epc, quantity, is_bulk, status, notes, supplier_id, supplier_name, inbound_receipt_id, inbound_receipt_code, cost_price, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_STOCK', ?, ?, ?, ?, ?, 0, ?, ?)",
+                                                Guid.NewGuid().ToString(), epc, assetName, itemId, dbWhId, dbBinId, epc, epc, qty, isBulk, notes, dbSupplierId, supplierName, receiptId, receiptCode, now, now);
+                                        }
+                                    }
+
+                                    Dictionary<string, object> poLine = null;
+                                    if (poByItemId.ContainsKey(itemId)) poLine = poByItemId[itemId];
+                                    else if (poBySku.ContainsKey(Convert.ToString(pl["sku"]))) poLine = poBySku[Convert.ToString(pl["sku"])];
+                                    if (poLine != null)
+                                    {
+                                        var prevList = new List<string>();
+                                        try
+                                        {
+                                            var arr = serializer.Deserialize<object[]>(GetStr(poLine, "received_epcs_json"));
+                                            if (arr != null) for (int k = 0; k < arr.Length; k++) prevList.Add(Convert.ToString(arr[k] ?? ""));
+                                        }
+                                        catch { }
+                                        var seenM = new HashSet<string>(prevList, StringComparer.OrdinalIgnoreCase);
+                                        for (int k = 0; k < lineEpcs.Count; k++) if (seenM.Add(lineEpcs[k])) prevList.Add(lineEpcs[k]);
+                                        int newRecQty = GetInt(poLine, "received_qty", 0) + lineQty;
+                                        poLine["received_qty"] = newRecQty;
+                                        string mergedJson = serializer.Serialize(prevList);
+                                        poLine["received_epcs_json"] = mergedJson;
+                                        Execute(db, "UPDATE inbound_order_items SET received_qty = ?, received_epcs_json = ? WHERE id = ?",
+                                            newRecQty, mergedJson, GetStr(poLine, "id"));
+                                    }
+                                }
+                                Execute(db, "UPDATE inbound_orders SET total_received = ?, status = ? WHERE id = ?",
+                                    newTotalReceived, newStatus, realOrdId);
+                                Execute(db, "COMMIT");
+                            }
+                            catch
+                            {
+                                try { Execute(db, "ROLLBACK"); } catch { }
+                                throw;
+                            }
+                            return serializer.Serialize(new Dictionary<string, object>
+                            {
+                                { "success", true },
+                                { "receipt_id", receiptId },
+                                { "code", receiptCode },
+                                { "po_code", poCode },
+                                { "order_status", newStatus },
+                                { "total_items", totalReceiptQty },
+                                { "total_received", newTotalReceived },
+                                { "total_required", totalReq }
+                            });
                         }
 
                         if (path == "/api/v1/inbound-orders")

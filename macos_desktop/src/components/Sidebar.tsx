@@ -17,6 +17,9 @@ import type { AccountInfo, NavTab } from '../types';
 interface SidebarProps {
   active: NavTab;
   account: AccountInfo;
+  brandSubtitle: string;
+  hasPos: boolean;
+  hasPrint: boolean;
   onSelect: (tab: NavTab) => void;
   onLogout: () => void;
 }
@@ -35,10 +38,17 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof ShoppingBag; ad
   { id: 'sales_reports', label: 'Báo cáo doanh số', icon: TrendingUp, adminOnly: true },
 ];
 
-export function Sidebar({ active, account, onSelect, onLogout }: SidebarProps) {
+export function Sidebar({ active, account, brandSubtitle, hasPos, hasPrint, onSelect, onLogout }: SidebarProps) {
   const roleUpper = (account.role || '').toUpperCase();
   const isAdmin = !roleUpper || roleUpper === 'ADMIN' || roleUpper.includes('QUẢN TRỊ');
-  const roleLabel = isAdmin ? 'Quản trị viên (Admin)' : 'Nhân viên bán hàng';
+  const roleLabel = isAdmin ? 'Quản trị viên (Admin)' : (hasPos ? 'Nhân viên bán hàng' : 'Nhân viên kho');
+
+  const visibleItems = NAV_ITEMS.filter((item) => {
+    if (item.adminOnly && !isAdmin) return false;
+    if (item.id === 'pos' && !hasPos) return false;
+    if (item.id === 'print' && !hasPrint) return false;
+    return true;
+  });
 
   return (
     <aside className="w-[264px] shrink-0 bg-white border-r border-[#E5E2D9] flex flex-col justify-between h-full select-none">
@@ -47,18 +57,18 @@ export function Sidebar({ active, account, onSelect, onLogout }: SidebarProps) {
           <div className="w-[54px] h-[54px] shrink-0 rounded-[13px] border border-[#E5E2D9] bg-white p-[3px] flex items-center justify-center overflow-hidden">
             <img
               src="/logo.png"
-              alt="WMS & EAM"
+              alt={brandSubtitle}
               className="w-full h-full object-contain rounded-[10px]"
             />
           </div>
           <div className="min-w-0">
             <div className="text-[20px] font-bold text-[#161B26] leading-tight truncate">Kho hàng</div>
-            <div className="text-[12.5px] font-semibold text-[#C2410C] mt-0.5 truncate">WMS & EAM</div>
+            <div className="text-[12.5px] font-semibold text-[#C2410C] mt-0.5 truncate">{brandSubtitle}</div>
           </div>
         </div>
 
         <nav className="px-3 pb-2 space-y-[2px]">
-          {NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
+          {visibleItems.map((item) => {
             const Icon = item.icon;
             const isActive = active === item.id;
             return (

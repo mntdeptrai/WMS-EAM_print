@@ -11,7 +11,8 @@ use crate::labels::{
     CounterSequenceMethod, CounterSequenceSettings, CounterUnderflowBehavior, format_counter,
 };
 use crate::licensing::{
-    activate_native_license_v2, clear_native_license, is_native_license_active,
+    activate_native_license_v2, clear_native_license, get_native_license_flags,
+    is_native_license_active, is_native_print_allowed,
 };
 
 const CODE128_PATTERNS: [&str; 107] = [
@@ -389,12 +390,17 @@ pub extern "C" fn printcore_is_license_active() -> i32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn printcore_get_license_flags() -> i32 {
+    get_native_license_flags() as i32
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn printcore_build_rfid_zpl(
     config_json: *const c_char,
     raw_payload: *const c_char,
 ) -> *mut c_char {
-    if !is_native_license_active() {
-        return into_c_str(json!({ "error": "Bản quyền chưa được xác thực ở lõi native." }).to_string());
+    if !is_native_print_allowed() {
+        return into_c_str(json!({ "error": "Gói bản quyền hiện tại không bao gồm tính năng In tem & Ghi chip RFID." }).to_string());
     }
     let cfg_str = read_c_str(config_json);
     let payload = read_c_str(raw_payload);
@@ -421,7 +427,7 @@ pub unsafe extern "C" fn printcore_build_zpl_from_bgra(
     stride: i32,
     rfid_zpl: *const c_char,
 ) -> *mut c_char {
-    if !is_native_license_active() {
+    if !is_native_print_allowed() {
         return into_c_str("ERR:UNLICENSED".to_string());
     }
     let _w_dots = width_dots.max(16);

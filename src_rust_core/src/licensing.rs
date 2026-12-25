@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -17,7 +17,22 @@ const OBFUSCATED_MODULUS_CHUNKS: [&str; 4] = [
     "EDDB6A6635F40455F72CE7F71CC0DA35EE89C95227546C7CC664F593A85F0D0842378B669267B9B92B9C70483D62CE2A52465982A75BB3662B865AD10B9C591B",
 ];
 
+pub const LICENSE_FLAG_WMS: u32 = 1;
+pub const LICENSE_FLAG_POS: u32 = 2;
+pub const LICENSE_FLAG_PRINT: u32 = 4;
+
 static NATIVE_LICENSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NATIVE_LICENSE_FLAGS: AtomicU32 = AtomicU32::new(0);
+
+pub fn product_code_flags(product_code: &str) -> Option<u32> {
+    match product_code.trim().to_ascii_uppercase().as_str() {
+        "WMS" | "WMS_ONLY" => Some(LICENSE_FLAG_WMS),
+        "WMS_POS" | "WMS_NOPRINT" => Some(LICENSE_FLAG_WMS | LICENSE_FLAG_POS),
+        "WMS_PRINT" => Some(LICENSE_FLAG_WMS | LICENSE_FLAG_PRINT),
+        "WMS_DESKTOP" | "WMS_FULL" => Some(LICENSE_FLAG_WMS | LICENSE_FLAG_POS | LICENSE_FLAG_PRINT),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum LicenseErrorCode {
@@ -249,13 +264,15 @@ pub fn activate_native_license_v2(
     let cert: AppLicenseV2Cert = serde_json::from_str(cert_json)
         .map_err(|_| "Dữ liệu chứng chỉ bản quyền không hợp lệ.".to_string())?;
     verify_app_license_v2_signature(&cert)?;
-    if !expected_product_code.trim().is_empty()
-        && !cert
-            .product_code
-            .trim()
-            .eq_ignore_ascii_case(expected_product_code.trim())
-    {
-        return Err("Mã sản phẩm bản quyền không khớp.".into());
+    let flags = product_code_flags(&cert.product_code)
+        .ok_or_else(|| "Mã gói sản phẩm bản quyền không được hỗ trợ.".to_string())?;
+    let expected_prod = expected_product_code.trim();
+    if !expected_prod.is_empty() {
+        let same_exact = cert.product_code.trim().eq_ignore_ascii_case(expected_prod);
+        let same_wms_family = product_code_flags(expected_prod).is_some();
+        if !same_exact && !same_wms_family {
+            return Err("Mã sản phẩm bản quyền không khớp.".into());
+        }
     }
     if !expected_machine_id.trim().is_empty()
         && !cert
@@ -279,16 +296,29 @@ pub fn activate_native_license_v2(
             }
         }
     }
+    NATIVE_LICENSE_FLAGS.store(flags, Ordering::SeqCst);
     NATIVE_LICENSE_ACTIVE.store(true, Ordering::SeqCst);
     Ok(())
 }
 
 pub fn clear_native_license() {
     NATIVE_LICENSE_ACTIVE.store(false, Ordering::SeqCst);
+    NATIVE_LICENSE_FLAGS.store(0, Ordering::SeqCst);
 }
 
 pub fn is_native_license_active() -> bool {
     NATIVE_LICENSE_ACTIVE.load(Ordering::SeqCst)
+}
+
+pub fn get_native_license_flags() -> u32 {
+    if !is_native_license_active() {
+        return 0;
+    }
+    NATIVE_LICENSE_FLAGS.load(Ordering::SeqCst)
+}
+
+pub fn is_native_print_allowed() -> bool {
+    (get_native_license_flags() & LICENSE_FLAG_PRINT) != 0
 }
 
 #[cfg(test)]
@@ -302,11 +332,25 @@ mod tests {
     }
 
     #[test]
+    fn product_code_flags_match_tiers() {
+        assert_eq!(product_code_flags("WMS"), Some(LICENSE_FLAG_WMS));
+        assert_eq!(product_code_flags("WMS_ONLY"), Some(LICENSE_FLAG_WMS));
+        assert_eq!(product_code_flags("WMS_POS"), Some(LICENSE_FLAG_WMS | LICENSE_FLAG_POS));
+        assert_eq!(product_code_flags("WMS_PRINT"), Some(LICENSE_FLAG_WMS | LICENSE_FLAG_PRINT));
+        assert_eq!(
+            product_code_flags("WMS_DESKTOP"),
+            Some(LICENSE_FLAG_WMS | LICENSE_FLAG_POS | LICENSE_FLAG_PRINT)
+        );
+        assert_eq!(product_code_flags("OTHER"), None);
+    }
+
+    #[test]
     fn rejects_unsigned_or_forged_certificate() {
         clear_native_license();
         let fake = r#"{"licenseKey":"FAKE-1234","customerName":"Test","productCode":"WMS_DESKTOP","machineId":"PC-1111-2222-3333-4444","expiresAt":"2099-12-31","issuedAtUtc":"2026-01-01T00:00:00Z","offlineUntilUtc":"2099-12-31T00:00:00Z","offlineGraceDays":7,"signature":"AAAA"}"#;
         let res = activate_native_license_v2(fake, "PC-1111-2222-3333-4444", "WMS_DESKTOP", 1767225600);
         assert!(res.is_err());
         assert!(!is_native_license_active());
+        assert_eq!(get_native_license_flags(), 0);
     }
 }

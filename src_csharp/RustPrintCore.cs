@@ -46,6 +46,9 @@ namespace WmsNative
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         private static extern int printcore_is_license_active();
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int printcore_get_license_flags();
+
         private static byte[] ToUtf8Z(string s)
         {
             if (string.IsNullOrEmpty(s)) return new byte[] { 0 };
@@ -178,6 +181,18 @@ namespace WmsNative
             catch
             {
                 return false;
+            }
+        }
+
+        public static int GetLicenseFlags()
+        {
+            try
+            {
+                return printcore_get_license_flags();
+            }
+            catch
+            {
+                return 0;
             }
         }
 

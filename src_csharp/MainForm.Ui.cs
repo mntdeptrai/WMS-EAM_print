@@ -75,6 +75,7 @@ namespace WmsNative
             };
 
             var brand = new Panel { Dock = DockStyle.Top, Height = 112, BackColor = Theme.Rail };
+            _brandPanel = brand;
             brand.Paint += (s, e) =>
             {
                 Gfx.Smooth(e.Graphics);
@@ -111,9 +112,10 @@ namespace WmsNative
                 }
                 float textX = logoX + badgePx + (compactBrand ? 10f : 12f) * sc;
                 float textW = Math.Max(40f, brand.Width - textX - 8f * sc);
+                string brandSub = AppLicenseManager.Instance.GetBrandSubtitle();
                 TextRenderer.DrawText(e.Graphics, "Kho hàng", compactBrand ? Theme.Heading : Theme.Figure, new Rectangle((int)Math.Round(textX), (int)Math.Round(24f * sc), (int)Math.Round(textW), (int)Math.Round(34f * sc)), Theme.Ink,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(e.Graphics, "WMS & EAM", Theme.Label, new Rectangle((int)Math.Round(textX), (int)Math.Round(58f * sc), (int)Math.Round(textW), (int)Math.Round(24f * sc)), Color.FromArgb(194, 65, 12),
+                TextRenderer.DrawText(e.Graphics, brandSub, Theme.Label, new Rectangle((int)Math.Round(textX), (int)Math.Round(58f * sc), (int)Math.Round(textW), (int)Math.Round(24f * sc)), Color.FromArgb(194, 65, 12),
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             };
 
@@ -307,11 +309,45 @@ namespace WmsNative
             }
         }
 
+        private void ApplyLicenseTierUi()
+        {
+            var lic = AppLicenseManager.Instance;
+            bool allowPos = lic.HasPosFeature;
+            bool allowPrint = lic.HasPrintFeature;
+            if (navPos != null) navPos.Visible = allowPos;
+            if (navPrint != null) navPrint.Visible = allowPrint;
+            Control navHost = navCatalog != null ? navCatalog.Parent : null;
+            if (navHost != null) navHost.PerformLayout();
+            this.Text = "Kho hàng · " + lic.GetBrandSubtitle();
+            if (_brandPanel != null && !_brandPanel.IsDisposed) _brandPanel.Invalidate();
+            if (!allowPos && _customerDisplay != null && !_customerDisplay.IsDisposed)
+            {
+                _customerDisplay.HideDisplay();
+            }
+            if (!allowPos && (IsActivePage(panelPos) || IsActivePage(panelReturn)))
+            {
+                SwitchTab("catalog");
+            }
+            else if (!allowPrint && IsActivePage(panelPrint))
+            {
+                SwitchTab(lic.GetDefaultTab());
+            }
+        }
+
         private void SwitchTab(string tab)
         {
+            var lic = AppLicenseManager.Instance;
+            if ((tab == "pos" || tab == "return") && !lic.HasPosFeature)
+            {
+                tab = "catalog";
+            }
+            if (tab == "print" && !lic.HasPrintFeature)
+            {
+                tab = lic.GetDefaultTab();
+            }
             if ((tab == "accounts" || tab == "reports" || tab == "sales_reports" || tab == "config") && !IsAdmin())
             {
-                tab = "pos";
+                tab = lic.GetDefaultTab();
             }
             if (tab != "config" && _configRfidTimer != null)
             {

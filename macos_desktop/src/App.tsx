@@ -15,7 +15,7 @@ import { PosPage } from './pages/PosPage';
 import { PrintPage } from './pages/PrintPage';
 import { InboundPage, OutboundPage, StocktakePage } from './pages/WarehousePages';
 import { loadAppConfig } from './services/api';
-import { reverifyOnline, validateLicenseOnStartup } from './services/license';
+import { getLicenseTierInfo, reverifyOnline, validateLicenseOnStartup } from './services/license';
 import { applyRfidConfig, stopRfid } from './services/rfid';
 import { checkMacosUpdate, type AppUpdateInfo } from './services/updater';
 import type { AccountInfo, NavTab } from './types';
@@ -28,10 +28,24 @@ interface ToastState {
 export function App() {
   const [licenseState, setLicenseState] = useState<'checking' | 'valid' | 'invalid'>('checking');
   const [licenseReason, setLicenseReason] = useState('');
+  const [licenseTick, setLicenseTick] = useState(0);
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('pos');
   const [toast, setToast] = useState<ToastState | null>(null);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+
+  const tier = getLicenseTierInfo();
+  void licenseTick;
+
+  const syncTierTab = useCallback(() => {
+    const nextTier = getLicenseTierInfo();
+    document.title = `Kho hàng · ${nextTier.brandSubtitle}`;
+    setActiveTab((cur) => {
+      if (cur === 'pos' && !nextTier.hasPos) return nextTier.defaultTab;
+      if (cur === 'print' && !nextTier.hasPrint) return nextTier.defaultTab;
+      return cur;
+    });
+  }, []);
 
   const notify = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -45,6 +59,10 @@ export function App() {
     void validateLicenseOnStartup().then((res) => {
       if (!alive) return;
       if (res.ok) {
+        const nextTier = getLicenseTierInfo();
+        document.title = `Kho hàng · ${nextTier.brandSubtitle}`;
+        setActiveTab(nextTier.defaultTab);
+        setLicenseTick((n) => n + 1);
         setLicenseState('valid');
         setLicenseReason('');
       } else {
@@ -69,13 +87,16 @@ export function App() {
           setActiveTab('pos');
           setLicenseReason(res.message);
           setLicenseState('invalid');
+        } else if (res.ok) {
+          setLicenseTick((n) => n + 1);
+          syncTierTab();
         }
       });
     }, 15 * 60 * 1000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [licenseState]);
+  }, [licenseState, syncTierTab]);
 
   useEffect(() => {
     if (!account) return;
@@ -98,6 +119,10 @@ export function App() {
       <LicenseView
         reason={licenseReason}
         onActivated={() => {
+          const nextTier = getLicenseTierInfo();
+          document.title = `Kho hàng · ${nextTier.brandSubtitle}`;
+          setActiveTab(nextTier.defaultTab);
+          setLicenseTick((n) => n + 1);
           setLicenseState('valid');
           setLicenseReason('');
         }}
@@ -114,20 +139,27 @@ export function App() {
       <Sidebar
         active={activeTab}
         account={account}
-        onSelect={setActiveTab}
+        brandSubtitle={tier.brandSubtitle}
+        hasPos={tier.hasPos}
+        hasPrint={tier.hasPrint}
+        onSelect={(next) => {
+          if (next === 'pos' && !tier.hasPos) return;
+          if (next === 'print' && !tier.hasPrint) return;
+          setActiveTab(next);
+        }}
         onLogout={() => {
           setAccount(null);
-          setActiveTab('pos');
+          setActiveTab(tier.defaultTab);
         }}
       />
 
       <main className="flex-1 min-w-0 h-full px-9 pt-[30px] pb-7 overflow-hidden relative">
-        {activeTab === 'pos' && <PosPage account={account} onNotify={notify} />}
+        {activeTab === 'pos' && tier.hasPos && <PosPage account={account} onNotify={notify} />}
         {activeTab === 'catalog' && <CatalogPage onNotify={notify} />}
         {activeTab === 'inbound' && <InboundPage onNotify={notify} />}
         {activeTab === 'outbound' && <OutboundPage onNotify={notify} />}
         {activeTab === 'stocktake' && <StocktakePage onNotify={notify} />}
-        {activeTab === 'print' && <PrintPage onNotify={notify} />}
+        {activeTab === 'print' && tier.hasPrint && <PrintPage onNotify={notify} />}
         {activeTab === 'customers' && <CustomersPage onNotify={notify} />}
         {activeTab === 'coupons' && <CouponsPage onNotify={notify} />}
         {activeTab === 'accounts' && <AccountsPage currentAccount={account} onNotify={notify} />}
@@ -136,9 +168,13 @@ export function App() {
         {activeTab === 'config' && (
           <ConfigPage
             onNotify={notify}
+            onLicenseUpdated={() => {
+              setLicenseTick((n) => n + 1);
+              syncTierTab();
+            }}
             onLicenseCleared={(reason) => {
               setAccount(null);
-              setActiveTab('pos');
+              setActiveTab(tier.defaultTab);
               setLicenseReason(reason);
               setLicenseState('invalid');
             }}

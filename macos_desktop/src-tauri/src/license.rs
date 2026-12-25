@@ -506,8 +506,15 @@ fn parse_certificate(resp: &Value) -> Option<AppLicenseCertificate> {
     })
 }
 
+fn is_supported_product_code(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_uppercase().as_str(),
+        "WMS" | "WMS_ONLY" | "WMS_POS" | "WMS_NOPRINT" | "WMS_PRINT" | "WMS_DESKTOP" | "WMS_FULL"
+    )
+}
+
 fn is_valid_cert_for_machine(cert: &AppLicenseCertificate, machine_id: &str) -> bool {
-    cert.product_code.eq_ignore_ascii_case(PRODUCT_CODE)
+    is_supported_product_code(&cert.product_code)
         && cert.machine_id.eq_ignore_ascii_case(machine_id)
         && verify_certificate_signature(cert)
 }

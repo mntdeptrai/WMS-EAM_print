@@ -23,6 +23,7 @@ import {
 import {
   deactivateOnline,
   getCurrentCertificate,
+  getLicenseTierInfo,
   getMachineId,
   getMaskedLicenseKey,
   isOfflineGraceMode,
@@ -2080,9 +2081,10 @@ export function SalesReportPage({ onNotify }: PageProps) {
 
 interface ConfigPageProps extends PageProps {
   onLicenseCleared?: (reason: string) => void;
+  onLicenseUpdated?: () => void;
 }
 
-export function ConfigPage({ onNotify, onLicenseCleared }: ConfigPageProps) {
+export function ConfigPage({ onNotify, onLicenseCleared, onLicenseUpdated }: ConfigPageProps) {
   const [tab, setTab] = useState<'device' | 'channel' | 'vietqr' | 'server'>('device');
   const [cfg, setCfg] = useState<AppConfig>(() => loadAppConfig());
   const [testing, setTesting] = useState(false);
@@ -2108,6 +2110,8 @@ export function ConfigPage({ onNotify, onLicenseCleared }: ConfigPageProps) {
       onNotify(res.message, !res.ok);
       if (res.revoked) {
         onLicenseCleared?.(res.message);
+      } else if (res.ok) {
+        onLicenseUpdated?.();
       }
     } finally {
       setLicBusy(false);
@@ -2532,8 +2536,12 @@ export function ConfigPage({ onNotify, onLicenseCleared }: ConfigPageProps) {
                 <div className="text-[14px] font-bold text-[#161B26]">Bản quyền ứng dụng</div>
                 {(() => {
                   const cert = getCurrentCertificate();
+                  const tierInfo = getLicenseTierInfo(cert);
                   return (
                     <div className="text-[12.5px] text-[#444D5E] space-y-1 bg-[#FAF9F5] border border-[#E5E2D9] rounded-[8px] p-3">
+                      <div>
+                        Gói bản quyền: <strong className="text-[#C2410C]">{tierInfo.packageName}</strong>
+                      </div>
                       <div>
                         Khách hàng: <strong>{cert?.customerName || '—'}</strong> · Key:{' '}
                         <span className="font-mono">{getMaskedLicenseKey(cert)}</span>

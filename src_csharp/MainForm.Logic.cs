@@ -1992,7 +1992,8 @@ namespace WmsNative
                 if (activated)
                 {
                     RefreshConfigLicenseSummary();
-                    Notify("Đã cập nhật bản quyền ứng dụng mới.");
+                    ApplyLicenseTierUi();
+                    Notify("Đã cập nhật bản quyền ứng dụng mới (" + AppLicenseManager.Instance.GetPackageDisplayName() + ").");
                 }
                 else
                 {
@@ -2017,6 +2018,7 @@ namespace WmsNative
                 {
                     if (_btnCfgVerifyLicense != null) _btnCfgVerifyLicense.Enabled = true;
                     RefreshConfigLicenseSummary();
+                    if (ok) ApplyLicenseTierUi();
                     Notify(msg, !ok);
                     if (!ok && revoked)
                     {
@@ -2069,7 +2071,11 @@ namespace WmsNative
                 }
                 else if (ok)
                 {
-                    SafeInvoke(() => RefreshConfigLicenseSummary());
+                    SafeInvoke(() =>
+                    {
+                        RefreshConfigLicenseSummary();
+                        ApplyLicenseTierUi();
+                    });
                 }
             });
         }
@@ -5561,7 +5567,7 @@ namespace WmsNative
             UpdateReturnDisplay();
 
             SetCurrentAccount(null);
-            SwitchTab("pos");
+            SwitchTab(AppLicenseManager.Instance.GetDefaultTab());
             if (_customerDisplay != null) _customerDisplay.HideDisplay();
             Hide();
 
@@ -5573,7 +5579,8 @@ namespace WmsNative
             }
 
             SetCurrentAccount(nextAcc);
-            SwitchTab("pos");
+            ApplyLicenseTierUi();
+            SwitchTab(AppLicenseManager.Instance.GetDefaultTab());
             LoadInboundData();
             LoadOutboundData();
             Show();

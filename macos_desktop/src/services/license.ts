@@ -80,6 +80,57 @@ export function isOfflineGraceMode(): boolean {
   return offlineGraceMode;
 }
 
+export interface LicenseTierInfo {
+  productCode: string;
+  brandSubtitle: string;
+  packageName: string;
+  hasPos: boolean;
+  hasPrint: boolean;
+  defaultTab: 'pos' | 'catalog';
+}
+
+export function getLicenseTierInfo(cert = currentCert): LicenseTierInfo {
+  const code = (cert?.productCode || LICENSE_PRODUCT_CODE).trim().toUpperCase();
+  if (code === 'WMS' || code === 'WMS_ONLY') {
+    return {
+      productCode: 'WMS',
+      brandSubtitle: 'WMS',
+      packageName: 'Gói Kho (WMS)',
+      hasPos: false,
+      hasPrint: false,
+      defaultTab: 'catalog',
+    };
+  }
+  if (code === 'WMS_POS' || code === 'WMS_NOPRINT') {
+    return {
+      productCode: 'WMS_POS',
+      brandSubtitle: 'WMS & POS',
+      packageName: 'Gói Kho + Bán hàng (WMS & POS)',
+      hasPos: true,
+      hasPrint: false,
+      defaultTab: 'pos',
+    };
+  }
+  if (code === 'WMS_PRINT') {
+    return {
+      productCode: 'WMS_PRINT',
+      brandSubtitle: 'WMS & PRINT',
+      packageName: 'Gói Kho + In tem RFID (WMS & Print)',
+      hasPos: false,
+      hasPrint: true,
+      defaultTab: 'catalog',
+    };
+  }
+  return {
+    productCode: 'WMS_DESKTOP',
+    brandSubtitle: 'WMS & EAM',
+    packageName: 'Gói Full (WMS & EAM)',
+    hasPos: true,
+    hasPrint: true,
+    defaultTab: 'pos',
+  };
+}
+
 export function getMaskedLicenseKey(cert = currentCert): string {
   if (!cert?.licenseKey) return '-';
   const k = cert.licenseKey.trim();

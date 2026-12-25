@@ -1044,7 +1044,15 @@ class MainActivity : FlutterActivity() {
             val sigOk = verifier.verify(Base64.decode(signature, Base64.DEFAULT))
             if (!sigOk) return emptyMap
 
-            val allowedType = deviceType.isEmpty() || deviceType == "PDA_UTOUCH" || deviceType == "WMS_DESKTOP"
+            val allowedType = deviceType.isEmpty() ||
+                deviceType == "PDA_UTOUCH" ||
+                deviceType == "WMS" ||
+                deviceType == "WMS_ONLY" ||
+                deviceType == "WMS_POS" ||
+                deviceType == "WMS_NOPRINT" ||
+                deviceType == "WMS_PRINT" ||
+                deviceType == "WMS_DESKTOP" ||
+                deviceType == "WMS_FULL"
             val code = if (!allowedType || machineId != deviceId) {
                 2
             } else {

@@ -661,13 +661,16 @@ namespace WmsNative
         private string _customerDisplayScreenDevice = "";
 
 
+        private Panel _brandPanel;
+
         public MainForm(Dictionary<string, object> initialAccount = null)
         {
             AppConfig.Load();
             InitializeComponent();
             SetCurrentAccount(initialAccount);
+            ApplyLicenseTierUi();
             SetupHardwareListening();
-            SwitchTab("pos");
+            SwitchTab(AppLicenseManager.Instance.GetDefaultTab());
             StartStatusMonitor();
         }
 

@@ -158,6 +158,80 @@ namespace WmsNative
             }
         }
 
+        public const int FlagWms = 1;
+        public const int FlagPos = 2;
+        public const int FlagPrint = 4;
+
+        public static int GetFlagsForProductCode(string productCode)
+        {
+            string norm = (productCode ?? "").Trim().ToUpperInvariant();
+            if (norm == "WMS" || norm == "WMS_ONLY") return FlagWms;
+            if (norm == "WMS_POS" || norm == "WMS_NOPRINT") return FlagWms | FlagPos;
+            if (norm == "WMS_PRINT") return FlagWms | FlagPrint;
+            if (norm == "WMS_DESKTOP" || norm == "WMS_FULL") return FlagWms | FlagPos | FlagPrint;
+            return 0;
+        }
+
+        public static bool IsSupportedProductCode(string productCode)
+        {
+            return GetFlagsForProductCode(productCode) != 0;
+        }
+
+        public string ActiveProductCode
+        {
+            get
+            {
+                var cert = CurrentCertificate;
+                string code = cert != null ? (cert.productCode ?? "").Trim().ToUpperInvariant() : "";
+                return IsSupportedProductCode(code) ? code : ProductCode;
+            }
+        }
+
+        public int ActiveFeatureFlags
+        {
+            get
+            {
+                var cert = CurrentCertificate;
+                if (cert == null) return 0;
+                int certFlags = GetFlagsForProductCode(cert.productCode);
+                int nativeFlags = RustPrintCore.GetLicenseFlags();
+                return nativeFlags != 0 ? (certFlags & nativeFlags) : certFlags;
+            }
+        }
+
+        public bool HasPosFeature
+        {
+            get { return (ActiveFeatureFlags & FlagPos) != 0; }
+        }
+
+        public bool HasPrintFeature
+        {
+            get { return (ActiveFeatureFlags & FlagPrint) != 0; }
+        }
+
+        public string GetBrandSubtitle()
+        {
+            string code = ActiveProductCode;
+            if (code == "WMS" || code == "WMS_ONLY") return "WMS";
+            if (code == "WMS_POS" || code == "WMS_NOPRINT") return "WMS & POS";
+            if (code == "WMS_PRINT") return "WMS & PRINT";
+            return "WMS & EAM";
+        }
+
+        public string GetPackageDisplayName()
+        {
+            string code = ActiveProductCode;
+            if (code == "WMS" || code == "WMS_ONLY") return "Gói Kho (WMS)";
+            if (code == "WMS_POS" || code == "WMS_NOPRINT") return "Gói Kho + Bán hàng (WMS & POS)";
+            if (code == "WMS_PRINT") return "Gói Kho + In tem RFID (WMS & Print)";
+            return "Gói Full (WMS & EAM)";
+        }
+
+        public string GetDefaultTab()
+        {
+            return HasPosFeature ? "pos" : "catalog";
+        }
+
         public bool IsOfflineGraceMode
         {
             get
@@ -466,7 +540,7 @@ namespace WmsNative
         {
             if (cert == null) return false;
             string machineId = MachineFingerprint.GetMachineId();
-            if (!string.Equals(cert.productCode, ProductCode, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!IsSupportedProductCode(cert.productCode)) return false;
             if (!string.Equals(cert.machineId, machineId, StringComparison.OrdinalIgnoreCase)) return false;
             if (!VerifyCertificateSignature(cert)) return false;
             DateTime nowUtc = DateTime.UtcNow;
@@ -479,7 +553,7 @@ namespace WmsNative
             DateTime? shadow = ReadShadowLastSeenUtc();
             if (shadow.HasValue && nowUtc < shadow.Value.AddHours(-2)) return false;
             var ser = new JavaScriptSerializer();
-            return RustPrintCore.VerifyLicenseV2(ser.Serialize(cert), machineId, ProductCode, ToUnixSeconds(nowUtc))
+            return RustPrintCore.VerifyLicenseV2(ser.Serialize(cert), machineId, cert.productCode ?? ProductCode, ToUnixSeconds(nowUtc))
                 && RustPrintCore.IsLicenseActive();
         }
 
@@ -522,7 +596,8 @@ namespace WmsNative
             string modeText = _isOfflineGraceMode ? "Offline tạm thời (cần kết nối Internet)" : "Đã xác thực online";
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "Khách hàng: {0}  ·  Key: {1}\r\nMã máy: {2}  ·  Hạn dùng: {3}  ·  {4}",
+                "Gói: {0}  ·  Khách hàng: {1}  ·  Key: {2}\r\nMã máy: {3}  ·  Hạn dùng: {4}  ·  {5}",
+                GetPackageDisplayName(),
                 string.IsNullOrEmpty(cert.customerName) ? "-" : cert.customerName,
                 GetMaskedKey(),
                 MachineFingerprint.GetMachineId(),
@@ -696,7 +771,7 @@ namespace WmsNative
             var cert = ParseCertificateFromResponse(resp, normUrl);
             if (cert == null ||
                 !string.Equals(cert.machineId, machineId, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(cert.productCode, ProductCode, StringComparison.OrdinalIgnoreCase) ||
+                !IsSupportedProductCode(cert.productCode) ||
                 !VerifyCertificateSignature(cert))
             {
                 message = "Chứng chỉ bản quyền từ máy chủ không hợp lệ hoặc sai chữ ký số.";
@@ -746,7 +821,7 @@ namespace WmsNative
             var cert = ParseCertificateFromResponse(resp, normUrl);
             if (cert == null ||
                 !string.Equals(cert.machineId, machineId, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(cert.productCode, ProductCode, StringComparison.OrdinalIgnoreCase) ||
+                !IsSupportedProductCode(cert.productCode) ||
                 !VerifyCertificateSignature(cert))
             {
                 message = "Chứng chỉ bản quyền từ máy chủ không hợp lệ hoặc sai chữ ký số.";
@@ -799,7 +874,7 @@ namespace WmsNative
             var cert = ParseCertificateFromResponse(resp, normUrl);
             if (cert == null ||
                 !string.Equals(cert.machineId, machineId, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(cert.productCode, ProductCode, StringComparison.OrdinalIgnoreCase) ||
+                !IsSupportedProductCode(cert.productCode) ||
                 !VerifyCertificateSignature(cert))
             {
                 message = "Chứng chỉ bản quyền từ máy chủ không hợp lệ.";
@@ -858,6 +933,7 @@ namespace WmsNative
             var refreshed = ParseCertificateFromResponse(resp, serverUrl);
             if (refreshed == null ||
                 !string.Equals(refreshed.machineId, machineId, StringComparison.OrdinalIgnoreCase) ||
+                !IsSupportedProductCode(refreshed.productCode) ||
                 !VerifyCertificateSignature(refreshed))
             {
                 message = "Chữ ký xác thực từ máy chủ không hợp lệ.";
@@ -890,7 +966,7 @@ namespace WmsNative
             }
 
             string machineId = MachineFingerprint.GetMachineId();
-            if (!string.Equals(cert.productCode, ProductCode, StringComparison.OrdinalIgnoreCase) ||
+            if (!IsSupportedProductCode(cert.productCode) ||
                 !string.Equals(cert.machineId, machineId, StringComparison.OrdinalIgnoreCase) ||
                 !VerifyCertificateSignature(cert))
             {
@@ -940,7 +1016,7 @@ namespace WmsNative
                 return false;
             }
 
-            if (!RustPrintCore.VerifyLicenseV2(_json.Serialize(cert), machineId, ProductCode, ToUnixSeconds(nowUtc)))
+            if (!RustPrintCore.VerifyLicenseV2(_json.Serialize(cert), machineId, cert.productCode ?? ProductCode, ToUnixSeconds(nowUtc)))
             {
                 RustPrintCore.ClearLicense();
                 reason = "Bản quyền không hợp lệ ở lõi bảo mật native.";

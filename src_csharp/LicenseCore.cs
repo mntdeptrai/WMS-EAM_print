@@ -89,8 +89,21 @@ namespace WmsNative
     {
         public const string ProductCode = "WMS_DESKTOP";
         public const string AppVersion = "2.0.0";
-        private const string PublicKeyXml = "<RSAKeyValue><Modulus>qNRbLb4OsE//8Dd2Cc7UB5QryBZbsdy4pXyiwLobTfZeIB2f/lD6GaZIGxvklafBfse86xJQ6vbquVuMkKZ3PyMb818m0G24W8UuIvCZOLLXcYez/cjI/o7aDMnXYa3RRR7DIXHA425bT9a1BiDWaKIOtbxK7xBpQEcVu4g+ChixUiZXDA9hRfZdqlHRk/LNHFBwbDzF0dOvtzlj2kpKClSJJ9WifRyMzrB2zvHqnwlUB86JTMvGimcrOj80x9aL0DHJfuR6Q2kCjvwnlYblwUOTGtpmapvQo7Z+05GpomyfvcheY8neZb7eS7iUBBG+H3yqKsaFJCoudPGx0goWHw==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        private const string TrustedLicenseHost = "nhatminh.tech";
+        private const string DefaultTrustedServerUrl = "https://nhatminh.tech";
+        private const string ExpectedKeyFingerprintHex = "117D6978BE090AEBD695F149664EA778B846C30373A0C7A50F2FE088539FF9CE";
+        private static readonly string[] ObfuscatedModulusChunks = new[]
+        {
+            "557E38F52F40B7B34A92ECE640C82BB3F9F15B5E5A4F6BD480EEE9C043AD22D2C36A1E674F3EDD85F34AE0AB8DB33895733D0F8333CEBDFA2F0B30AC09F078FB",
+            "9E71D0C777DEAA042EE7B572F95F87C6FAEBD4BB3C76BFD26B8807096E1782351814009900EE04324E8D6DC52FC6897C6FB4C694ABB107A5C5353E5BD128C59C",
+            "CC78C50F1DC1E639C3BFF14118158DF9F10A63A4BDBBE63F0AA5F2E3A37CA5AE4943A4AD9393BB901B320DFE184C80DDD97DFD61EDD511062219D19F2D1159CF",
+            "EDDB6A6635F40455F72CE7F71CC0DA35EE89C95227546C7CC664F593A85F0D0842378B669267B9B92B9C70483D62CE2A52465982A75BB3662B865AD10B9C591B"
+        };
+        private static readonly byte[] RsaExponent = new byte[] { 0x01, 0x00, 0x01 };
         private static readonly byte[] StorageEntropy = Encoding.UTF8.GetBytes("WmsNative.AppLicense.v2");
+        private static readonly byte[] EnvelopeMagic = new byte[] { (byte)'W', (byte)'M', (byte)'L', (byte)'2' };
+        private const string ShadowRegistryPath = @"SOFTWARE\WMSNative";
+        private const string ShadowRegistryValue = "SyncState";
 
         private static AppLicenseManager _instance;
         private static readonly object _sync = new object();
@@ -140,7 +153,7 @@ namespace WmsNative
             {
                 lock (_stateLock)
                 {
-                    return _currentCert != null && VerifyCertificateSignature(_currentCert);
+                    return IsCertificateLocallyValid(_currentCert);
                 }
             }
         }
@@ -156,6 +169,72 @@ namespace WmsNative
             }
         }
 
+        private static bool FixedTimeEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        private static byte[] HexToBytes(string hex)
+        {
+            if (string.IsNullOrEmpty(hex) || (hex.Length & 1) != 0) return null;
+            int len = hex.Length / 2;
+            byte[] res = new byte[len];
+            for (int i = 0; i < len; i++)
+            {
+                res[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            }
+            return res;
+        }
+
+        private static byte[] ResolvePublicKeyModulus()
+        {
+            try
+            {
+                string combined = string.Concat(ObfuscatedModulusChunks);
+                byte[] enc = HexToBytes(combined);
+                if (enc == null || enc.Length != 256) return null;
+                byte[] mod = new byte[enc.Length];
+                for (int i = 0; i < enc.Length; i++)
+                {
+                    byte mask = (byte)(((i * 73 + 0xA7) ^ 0x5A) & 0xFF);
+                    mod[i] = (byte)(enc[i] ^ mask);
+                }
+                byte[] expectedFp = HexToBytes(ExpectedKeyFingerprintHex);
+                using (var sha = new SHA256Managed())
+                {
+                    byte[] actualFp = sha.ComputeHash(mod);
+                    if (!FixedTimeEquals(actualFp, expectedFp)) return null;
+                }
+                return mod;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static byte[] BuildMachineBoundEntropy()
+        {
+            string mid = MachineFingerprint.GetMachineId();
+            byte[] material = Encoding.UTF8.GetBytes("WmsNative.LicBound.v3|" + mid + "|" + ProductCode);
+            using (var sha = new SHA256Managed())
+            {
+                return sha.ComputeHash(material);
+            }
+        }
+
+        private static byte[] ComputeEnvelopeMac(byte[] payload)
+        {
+            byte[] key = BuildMachineBoundEntropy();
+            using (var hmac = new HMACSHA256(key))
+            {
+                return hmac.ComputeHash(payload);
+            }
+        }
+
         private static string GetLicenseFilePath()
         {
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WMS");
@@ -164,6 +243,54 @@ namespace WmsNative
                 Directory.CreateDirectory(dir);
             }
             return Path.Combine(dir, "app_license.dat");
+        }
+
+        private static DateTime? ReadShadowLastSeenUtc()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(ShadowRegistryPath))
+                {
+                    if (key == null) return null;
+                    byte[] blob = key.GetValue(ShadowRegistryValue) as byte[];
+                    if (blob == null || blob.Length < 16) return null;
+                    byte[] plain = ProtectedData.Unprotect(blob, BuildMachineBoundEntropy(), DataProtectionScope.CurrentUser);
+                    if (plain.Length < 36) return null;
+                    byte[] mac = new byte[32];
+                    byte[] data = new byte[plain.Length - 32];
+                    Buffer.BlockCopy(plain, 0, mac, 0, 32);
+                    Buffer.BlockCopy(plain, 32, data, 0, data.Length);
+                    if (!FixedTimeEquals(mac, ComputeEnvelopeMac(data))) return null;
+                    DateTime dt;
+                    if (TryParseUtc(Encoding.UTF8.GetString(data), out dt)) return dt;
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        private static void WriteShadowLastSeenUtc(DateTime utc)
+        {
+            try
+            {
+                DateTime? existing = ReadShadowLastSeenUtc();
+                if (existing.HasValue && existing.Value > utc) utc = existing.Value;
+                byte[] data = Encoding.UTF8.GetBytes(utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
+                byte[] mac = ComputeEnvelopeMac(data);
+                byte[] plain = new byte[32 + data.Length];
+                Buffer.BlockCopy(mac, 0, plain, 0, 32);
+                Buffer.BlockCopy(data, 0, plain, 32, data.Length);
+                byte[] blob = ProtectedData.Protect(plain, BuildMachineBoundEntropy(), DataProtectionScope.CurrentUser);
+                using (var key = Registry.CurrentUser.CreateSubKey(ShadowRegistryPath))
+                {
+                    if (key != null) key.SetValue(ShadowRegistryValue, blob, RegistryValueKind.Binary);
+                }
+            }
+            catch
+            {
+            }
         }
 
         private void LoadLocalCertificate()
@@ -176,12 +303,44 @@ namespace WmsNative
                     string path = GetLicenseFilePath();
                     if (!File.Exists(path)) return;
                     byte[] encrypted = File.ReadAllBytes(path);
-                    byte[] raw = ProtectedData.Unprotect(encrypted, StorageEntropy, DataProtectionScope.LocalMachine);
-                    string json = Encoding.UTF8.GetString(raw);
+                    string json = null;
+                    bool migrated = false;
+                    try
+                    {
+                        byte[] rawV2 = ProtectedData.Unprotect(encrypted, BuildMachineBoundEntropy(), DataProtectionScope.LocalMachine);
+                        if (rawV2.Length > 36 &&
+                            rawV2[0] == EnvelopeMagic[0] &&
+                            rawV2[1] == EnvelopeMagic[1] &&
+                            rawV2[2] == EnvelopeMagic[2] &&
+                            rawV2[3] == EnvelopeMagic[3])
+                        {
+                            byte[] mac = new byte[32];
+                            byte[] body = new byte[rawV2.Length - 36];
+                            Buffer.BlockCopy(rawV2, 4, mac, 0, 32);
+                            Buffer.BlockCopy(rawV2, 36, body, 0, body.Length);
+                            if (FixedTimeEquals(mac, ComputeEnvelopeMac(body)))
+                            {
+                                json = Encoding.UTF8.GetString(body);
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    if (json == null)
+                    {
+                        byte[] rawLegacy = ProtectedData.Unprotect(encrypted, StorageEntropy, DataProtectionScope.LocalMachine);
+                        json = Encoding.UTF8.GetString(rawLegacy);
+                        migrated = true;
+                    }
                     var cert = _json.Deserialize<AppLicenseCertificate>(json);
                     if (cert != null && !string.IsNullOrEmpty(cert.licenseKey))
                     {
                         _currentCert = cert;
+                        if (migrated && VerifyCertificateSignature(cert))
+                        {
+                            SaveLocalCertificate(cert);
+                        }
                     }
                 }
                 catch
@@ -201,10 +360,21 @@ namespace WmsNative
                     DeleteLocalCertificateFile();
                     return;
                 }
+                cert.serverUrl = NormalizeServerUrl(cert.serverUrl);
                 string json = _json.Serialize(cert);
-                byte[] raw = Encoding.UTF8.GetBytes(json);
-                byte[] encrypted = ProtectedData.Protect(raw, StorageEntropy, DataProtectionScope.LocalMachine);
+                byte[] body = Encoding.UTF8.GetBytes(json);
+                byte[] mac = ComputeEnvelopeMac(body);
+                byte[] envelope = new byte[4 + 32 + body.Length];
+                Buffer.BlockCopy(EnvelopeMagic, 0, envelope, 0, 4);
+                Buffer.BlockCopy(mac, 0, envelope, 4, 32);
+                Buffer.BlockCopy(body, 0, envelope, 36, body.Length);
+                byte[] encrypted = ProtectedData.Protect(envelope, BuildMachineBoundEntropy(), DataProtectionScope.LocalMachine);
                 File.WriteAllBytes(GetLicenseFilePath(), encrypted);
+                DateTime seenDt;
+                if (TryParseUtc(cert.lastSeenUtc, out seenDt))
+                {
+                    WriteShadowLastSeenUtc(seenDt);
+                }
             }
         }
 
@@ -229,6 +399,7 @@ namespace WmsNative
             {
                 _currentCert = null;
                 _isOfflineGraceMode = false;
+                RustPrintCore.ClearLicense();
                 DeleteLocalCertificateFile();
             }
         }
@@ -254,29 +425,62 @@ namespace WmsNative
             });
         }
 
+        private static long ToUnixSeconds(DateTime utc)
+        {
+            return (long)(utc.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        }
+
         public static bool VerifyCertificateSignature(AppLicenseCertificate cert)
         {
             if (cert == null || string.IsNullOrEmpty(cert.signature)) return false;
             try
             {
+                byte[] modulus = ResolvePublicKeyModulus();
+                if (modulus == null) return false;
                 string payload = BuildCanonicalPayload(cert);
                 byte[] payloadBytes = Encoding.UTF8.GetBytes(payload);
                 byte[] sigBytes = Convert.FromBase64String(cert.signature.Trim());
                 var csp = new CspParameters { ProviderType = 24 };
+                bool managedOk;
                 using (var rsa = new RSACryptoServiceProvider(csp))
                 {
                     rsa.PersistKeyInCsp = false;
-                    rsa.FromXmlString(PublicKeyXml);
+                    rsa.ImportParameters(new RSAParameters { Modulus = modulus, Exponent = RsaExponent });
                     using (var sha = new SHA256Managed())
                     {
-                        return rsa.VerifyData(payloadBytes, sha, sigBytes);
+                        managedOk = rsa.VerifyData(payloadBytes, sha, sigBytes);
                     }
                 }
+                if (!managedOk) return false;
+                var ser = new JavaScriptSerializer();
+                string certJson = ser.Serialize(cert);
+                return RustPrintCore.VerifyLicenseV2(certJson, cert.machineId ?? "", cert.productCode ?? "", 0);
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static bool IsCertificateLocallyValid(AppLicenseCertificate cert)
+        {
+            if (cert == null) return false;
+            string machineId = MachineFingerprint.GetMachineId();
+            if (!string.Equals(cert.productCode, ProductCode, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(cert.machineId, machineId, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!VerifyCertificateSignature(cert)) return false;
+            DateTime nowUtc = DateTime.UtcNow;
+            DateTime expDate;
+            if (!TryParseDate(cert.expiresAt, out expDate) || nowUtc.Date > expDate.Date) return false;
+            DateTime offlineUntil;
+            if (!TryParseUtc(cert.offlineUntilUtc, out offlineUntil) || nowUtc > offlineUntil) return false;
+            DateTime lastSeen;
+            if (TryParseUtc(cert.lastSeenUtc, out lastSeen) && nowUtc < lastSeen.AddHours(-2)) return false;
+            DateTime? shadow = ReadShadowLastSeenUtc();
+            if (shadow.HasValue && nowUtc < shadow.Value.AddHours(-2)) return false;
+            var ser = new JavaScriptSerializer();
+            return RustPrintCore.VerifyLicenseV2(ser.Serialize(cert), machineId, ProductCode, ToUnixSeconds(nowUtc))
+                && RustPrintCore.IsLicenseActive();
         }
 
         private static bool TryParseUtc(string s, out DateTime dt)
@@ -331,14 +535,25 @@ namespace WmsNative
             string u = (url ?? "").Trim().TrimEnd('/');
             if (string.IsNullOrEmpty(u))
             {
-                u = (AppConfig.CurrentLicenseServerUrl ?? "https://nhatminh.tech").Trim().TrimEnd('/');
+                u = (AppConfig.CurrentLicenseServerUrl ?? DefaultTrustedServerUrl).Trim().TrimEnd('/');
             }
             if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
                 !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
                 u = "https://" + u;
             }
-            return u;
+            Uri parsed;
+            if (!Uri.TryCreate(u, UriKind.Absolute, out parsed))
+            {
+                return DefaultTrustedServerUrl;
+            }
+            string host = (parsed.Host ?? "").Trim().ToLowerInvariant();
+            bool trusted = host == TrustedLicenseHost || host.EndsWith("." + TrustedLicenseHost, StringComparison.Ordinal);
+            if (!trusted || !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                return DefaultTrustedServerUrl;
+            }
+            return parsed.GetLeftPart(UriPartial.Authority).TrimEnd('/');
         }
 
         private bool PostJson(string fullUrl, Dictionary<string, object> payload, int timeoutMs, out Dictionary<string, object> result, out string networkError)
@@ -347,6 +562,7 @@ namespace WmsNative
             networkError = "";
             try
             {
+                ApiClient.EnsureTls12();
                 string bodyJson = _json.Serialize(payload);
                 byte[] bytes = Encoding.UTF8.GetBytes(bodyJson);
                 var req = (HttpWebRequest)WebRequest.Create(fullUrl);
@@ -699,7 +915,9 @@ namespace WmsNative
 
             DateTime nowUtc = DateTime.UtcNow;
             DateTime lastSeen;
-            if (TryParseUtc(cert.lastSeenUtc, out lastSeen) && nowUtc < lastSeen.AddHours(-2))
+            DateTime? shadowLastSeen = ReadShadowLastSeenUtc();
+            if ((TryParseUtc(cert.lastSeenUtc, out lastSeen) && nowUtc < lastSeen.AddHours(-2)) ||
+                (shadowLastSeen.HasValue && nowUtc < shadowLastSeen.Value.AddHours(-2)))
             {
                 reason = "Đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ giờ và kết nối Internet để xác thực bản quyền.";
                 return false;

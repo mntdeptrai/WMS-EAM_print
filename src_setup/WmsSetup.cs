@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -62,15 +63,137 @@ namespace WmsSetup
         [STAThread]
         public static void Main(string[] args)
         {
-            if (args != null && args.Length > 0 && args[0].Equals("--uninstall", StringComparison.OrdinalIgnoreCase))
+            if (args != null && args.Length > 0)
             {
-                Uninstall();
-                return;
+                if (args[0].Equals("--uninstall", StringComparison.OrdinalIgnoreCase))
+                {
+                    Uninstall();
+                    return;
+                }
+                if (args[0].Equals("--silent-update", StringComparison.OrdinalIgnoreCase))
+                {
+                    string targetDir = null;
+                    for (int i = 1; i < args.Length; i++)
+                    {
+                        if (args[i].Equals("--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                        {
+                            targetDir = args[i + 1].Trim().Trim('"');
+                            break;
+                        }
+                    }
+                    RunSilentUpdate(targetDir);
+                    return;
+                }
             }
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new SetupWizardForm());
+        }
+
+        public static void RunSilentUpdate(string explicitDir)
+        {
+            try
+            {
+                string installDir = explicitDir;
+                if (string.IsNullOrEmpty(installDir))
+                {
+                    try
+                    {
+                        using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey))
+                        {
+                            if (key != null)
+                            {
+                                object loc = key.GetValue("InstallLocation");
+                                if (loc != null) installDir = loc.ToString().Trim();
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+                if (string.IsNullOrEmpty(installDir))
+                {
+                    installDir = DefaultInstallDir;
+                }
+
+                Thread.Sleep(800);
+                StopRunningApp();
+                Thread.Sleep(500);
+
+                if (!Directory.Exists(installDir))
+                {
+                    Directory.CreateDirectory(installDir);
+                }
+
+                var asm = Assembly.GetExecutingAssembly();
+                using (var s = asm.GetManifestResourceStream("app_payload.zip"))
+                {
+                    if (s == null) return;
+                    using (var za = new ZipArchive(s, ZipArchiveMode.Read))
+                    {
+                        for (int i = 0; i < za.Entries.Count; i++)
+                        {
+                            var entry = za.Entries[i];
+                            if (string.IsNullOrEmpty(entry.Name)) continue;
+                            string outPath = Path.Combine(installDir, entry.FullName);
+                            string dir = Path.GetDirectoryName(outPath);
+                            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                            {
+                                Directory.CreateDirectory(dir);
+                            }
+                            for (int retry = 0; retry < 5; retry++)
+                            {
+                                try
+                                {
+                                    entry.ExtractToFile(outPath, true);
+                                    break;
+                                }
+                                catch
+                                {
+                                    if (retry == 4) throw;
+                                    Thread.Sleep(400);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                try
+                {
+                    string myLocation = asm.Location;
+                    if (!string.IsNullOrEmpty(myLocation) && File.Exists(myLocation))
+                    {
+                        string uninstallExe = Path.Combine(installDir, "Uninstall.exe");
+                        if (!string.Equals(Path.GetFullPath(myLocation), Path.GetFullPath(uninstallExe), StringComparison.OrdinalIgnoreCase))
+                        {
+                            File.Copy(myLocation, uninstallExe, true);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                string targetExe = Path.Combine(installDir, AppExe);
+                if (File.Exists(targetExe))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = targetExe,
+                        WorkingDirectory = installDir
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "Lỗi tự động cập nhật: " + ex.Message,
+                    "Cập nhật thất bại",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
         }
 
         public static void StopRunningApp()

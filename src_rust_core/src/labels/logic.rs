@@ -193,7 +193,7 @@ pub fn format_counter(settings: CounterSequenceSettings, number: i64) -> String 
 }
 
 pub fn counter_print_input_key(source: &LabelObjectDataSource) -> String {
-    format!("__sidelax_counter_start_{}", source.id)
+    format!("__printcore_counter_start_{}", source.id)
 }
 
 pub const PARAMETER_PREFIX: char = '@';

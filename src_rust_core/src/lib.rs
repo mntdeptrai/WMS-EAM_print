@@ -27,7 +27,7 @@ mod tests {
 
     #[test]
     fn primitives_and_diagnostics() {
-        assert_eq!(APP_NAME, "SIDELAX");
+        assert_eq!(APP_NAME, "WMS_EAM");
         assert_eq!(ColorArgb::BLACK, ColorArgb::new(255, 0, 0, 0));
         assert_eq!(SizeMm::new(10.0, 20.0).width, 10.0);
         assert_eq!(diagnostics::BARCODE_RENDER_FAILED, "RENDER-0001");

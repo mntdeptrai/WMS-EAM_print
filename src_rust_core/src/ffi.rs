@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use crate::labels::{
     CounterSequenceMethod, CounterSequenceSettings, CounterUnderflowBehavior, format_counter,
 };
+use crate::licensing::{
+    activate_native_license_v2, clear_native_license, is_native_license_active,
+};
 
 const CODE128_PATTERNS: [&str; 107] = [
     "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212",
@@ -71,7 +74,7 @@ fn into_c_str(s: String) -> *mut c_char {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sidelax_free_str(ptr: *mut c_char) {
+pub unsafe extern "C" fn printcore_free_str(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);
@@ -80,12 +83,12 @@ pub unsafe extern "C" fn sidelax_free_str(ptr: *mut c_char) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sidelax_version() -> *mut c_char {
+pub extern "C" fn printcore_version() -> *mut c_char {
     into_c_str(format!("print-core-rs {}", env!("CARGO_PKG_VERSION")))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sidelax_format_counter(
+pub extern "C" fn printcore_format_counter(
     pad_length: i32,
     method: i32,
     lowercase: i32,
@@ -110,7 +113,7 @@ pub extern "C" fn sidelax_format_counter(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sidelax_resolve_template(
+pub extern "C" fn printcore_resolve_template(
     template: *const c_char,
     record_json: *const c_char,
     index: i32,
@@ -193,7 +196,7 @@ pub extern "C" fn sidelax_resolve_template(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sidelax_encode_code128(text: *const c_char) -> *mut c_char {
+pub extern "C" fn printcore_encode_code128(text: *const c_char) -> *mut c_char {
     let input = read_c_str(text);
     if input.is_empty() {
         return into_c_str(String::new());
@@ -359,10 +362,40 @@ fn build_rfid_zpl_inner(cfg: &RfidConfigInput, raw_payload: &str) -> Result<Stri
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sidelax_build_rfid_zpl(
+pub extern "C" fn printcore_verify_license_v2(
+    cert_json: *const c_char,
+    expected_machine_id: *const c_char,
+    expected_product_code: *const c_char,
+    now_unix_secs: i64,
+) -> *mut c_char {
+    let cert_str = read_c_str(cert_json);
+    let mid = read_c_str(expected_machine_id);
+    let prod = read_c_str(expected_product_code);
+    let out = match activate_native_license_v2(&cert_str, &mid, &prod, now_unix_secs) {
+        Ok(()) => json!({ "ok": true }),
+        Err(err) => json!({ "error": err }),
+    };
+    into_c_str(out.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn printcore_clear_license() {
+    clear_native_license();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn printcore_is_license_active() -> i32 {
+    if is_native_license_active() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn printcore_build_rfid_zpl(
     config_json: *const c_char,
     raw_payload: *const c_char,
 ) -> *mut c_char {
+    if !is_native_license_active() {
+        return into_c_str(json!({ "error": "Bản quyền chưa được xác thực ở lõi native." }).to_string());
+    }
     let cfg_str = read_c_str(config_json);
     let payload = read_c_str(raw_payload);
     let out = match serde_json::from_str::<RfidConfigInput>(&cfg_str) {
@@ -376,7 +409,7 @@ pub extern "C" fn sidelax_build_rfid_zpl(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sidelax_build_zpl_from_bgra(
+pub unsafe extern "C" fn printcore_build_zpl_from_bgra(
     width_dots: i32,
     height_dots: i32,
     offset_y_dots: i32,
@@ -388,6 +421,9 @@ pub unsafe extern "C" fn sidelax_build_zpl_from_bgra(
     stride: i32,
     rfid_zpl: *const c_char,
 ) -> *mut c_char {
+    if !is_native_license_active() {
+        return into_c_str("ERR:UNLICENSED".to_string());
+    }
     let _w_dots = width_dots.max(16);
     let h_dots = height_dots.max(16);
     let pq = copies.max(1);

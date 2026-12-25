@@ -17,6 +17,7 @@ import { InboundPage, OutboundPage, StocktakePage } from './pages/WarehousePages
 import { loadAppConfig } from './services/api';
 import { validateLicenseOnStartup } from './services/license';
 import { applyRfidConfig, stopRfid } from './services/rfid';
+import { checkMacosUpdate, type AppUpdateInfo } from './services/updater';
 import type { AccountInfo, NavTab } from './types';
 
 interface ToastState {
@@ -30,6 +31,7 @@ export function App() {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('pos');
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
 
   const notify = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -49,6 +51,9 @@ export function App() {
         setLicenseState('invalid');
         setLicenseReason(res.reason);
       }
+    });
+    void checkMacosUpdate().then((info) => {
+      if (alive && info) setUpdateInfo(info);
     });
     return () => {
       alive = false;
@@ -121,6 +126,29 @@ export function App() {
               setLicenseState('invalid');
             }}
           />
+        )}
+
+        {updateInfo && (
+          <div className="fixed bottom-6 left-6 z-50 flex items-center gap-3 px-4 py-2.5 rounded-[12px] bg-[#1D4ED8] text-white text-[13px] shadow-lg">
+            <span>
+              Có bản cập nhật mới <strong>{updateInfo.tagName}</strong> (hiện tại v{updateInfo.currentVersion})
+            </span>
+            <a
+              href={updateInfo.downloadUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="px-2.5 py-1 rounded-[8px] bg-white text-[#1D4ED8] font-semibold hover:bg-blue-50"
+            >
+              Tải & Cập nhật
+            </a>
+            <button
+              type="button"
+              onClick={() => setUpdateInfo(null)}
+              className="text-white/80 hover:text-white px-1"
+            >
+              ✕
+            </button>
+          </div>
         )}
 
         {toast && (

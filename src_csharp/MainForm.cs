@@ -685,6 +685,7 @@ namespace WmsNative
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             ApplyResponsiveLayout();
             SyncCustomerDisplay();
+            AppUpdater.CheckInBackground(this);
         }
 
         protected override void OnLocationChanged(EventArgs e)

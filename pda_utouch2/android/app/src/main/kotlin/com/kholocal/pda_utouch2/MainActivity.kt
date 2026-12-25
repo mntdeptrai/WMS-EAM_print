@@ -14,17 +14,24 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.math.BigInteger
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.RSAPublicKeySpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -532,8 +539,10 @@ class MainActivity : FlutterActivity() {
                     )
                 }
                 "getLicenseStatus" -> {
-                    val onlineJson = prefs.getString("pda_online_license_json", "") ?: ""
-                    val b64 = prefs.getString("pda_license_b64", "") ?: ""
+                    val rawOnline = prefs.getString("pda_online_license_json", "") ?: ""
+                    val rawB64 = prefs.getString("pda_license_b64", "") ?: ""
+                    val onlineJson = openPdaStore(rawOnline) ?: ""
+                    val b64 = openPdaStore(rawB64) ?: rawB64
                     val onlineRes = if (onlineJson.isNotBlank()) verifyOnlineLicenseJson(onlineJson) else emptyMap()
                     val offlineRes = verifyPdaLicenseBase64(b64)
                     val resultMap = when {
@@ -549,21 +558,32 @@ class MainActivity : FlutterActivity() {
                     val res = verifyPdaLicenseBase64(b64)
                     val code = (res["code"] as? Int) ?: -1
                     if (code == 0) {
-                        prefs.edit().putString("pda_license_b64", b64).apply()
+                        val sealed = sealPdaStore(b64)
+                        if (sealed != null) {
+                            prefs.edit().putString("pda_license_b64", sealed).apply()
+                        }
                     }
                     result.success(res)
                 }
                 "saveOnlineLicense" -> {
-                    var licenseKey = (call.argument<String>("licenseKey") ?: "").trim()
+                    var licenseKey = (call.argument<String>("licenseKey") ?: "").trim().uppercase(Locale.US)
                     var customer = (call.argument<String>("customer") ?: "").trim()
                     var productCode = (call.argument<String>("productCode") ?: "").trim()
                     var expireDate = (call.argument<String>("expireDate") ?: "").trim()
+                    val issuedAtUtc = (call.argument<String>("issuedAtUtc") ?: "").trim()
+                    val offlineUntilUtc = (call.argument<String>("offlineUntilUtc") ?: "").trim()
+                    val offlineGraceDays = (call.argument<Number>("offlineGraceDays")?.toInt()) ?: 7
+                    val signature = (call.argument<String>("signature") ?: "").trim()
+                    val certMachineId = (call.argument<String>("machineId") ?: "").trim().uppercase(Locale.US)
                     val certificateB64 = (call.argument<String>("certificateB64") ?: "").trim()
-                    val machineId = getPdaMachineId()
+                    val machineId = if (certMachineId.isNotEmpty()) certMachineId else getPdaMachineId()
                     if (certificateB64.isNotEmpty()) {
                         val certRes = verifyPdaLicenseBase64(certificateB64)
                         if ((certRes["code"] as? Int) == 0) {
-                            prefs.edit().putString("pda_license_b64", certificateB64).apply()
+                            val sealedB64 = sealPdaStore(certificateB64)
+                            if (sealedB64 != null) {
+                                prefs.edit().putString("pda_license_b64", sealedB64).apply()
+                            }
                             if (customer.isEmpty()) customer = (certRes["customer"] as? String ?: "").trim()
                             if (expireDate.isEmpty()) expireDate = (certRes["expireDate"] as? String ?: "").trim()
                             if (productCode.isEmpty()) productCode = (certRes["deviceType"] as? String ?: "").trim()
@@ -576,10 +596,18 @@ class MainActivity : FlutterActivity() {
                     obj.put("productCode", productCode)
                     obj.put("machineId", machineId)
                     obj.put("expireDate", expireDate)
+                    obj.put("issuedAtUtc", issuedAtUtc)
+                    obj.put("offlineUntilUtc", offlineUntilUtc)
+                    obj.put("offlineGraceDays", offlineGraceDays)
+                    obj.put("signature", signature)
                     val rawJson = obj.toString()
                     val res = verifyOnlineLicenseJson(rawJson)
                     if ((res["code"] as? Int) == 0) {
-                        prefs.edit().putString("pda_online_license_json", rawJson).apply()
+                        val sealedOnline = sealPdaStore(rawJson)
+                        if (sealedOnline != null) {
+                            prefs.edit().putString("pda_online_license_json", sealedOnline).apply()
+                            writePdaShadowLastSeenUtc(System.currentTimeMillis())
+                        }
                     }
                     result.success(res)
                 }
@@ -589,6 +617,72 @@ class MainActivity : FlutterActivity() {
                         .remove("pda_online_license_json")
                         .apply()
                     result.success(true)
+                }
+                "getAppVersion" -> {
+                    val ver = try {
+                        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
+                    } catch (_: Throwable) {
+                        "1.0.0"
+                    }
+                    result.success(ver)
+                }
+                "downloadAndInstallApk" -> {
+                    val apkUrl = (call.argument<String>("url") ?: "").trim()
+                    if (!apkUrl.startsWith("https://")) {
+                        result.success(mapOf("ok" to false, "error" to "URL không hợp lệ"))
+                    } else {
+                        thread {
+                            try {
+                                val apkFile = File(cacheDir, "wms_update.apk")
+                                if (apkFile.exists()) apkFile.delete()
+                                var currentUrl = apkUrl
+                                var conn: HttpURLConnection? = null
+                                for (hop in 0 until 5) {
+                                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                                        connectTimeout = 15000
+                                        readTimeout = 60000
+                                        instanceFollowRedirects = false
+                                        setRequestProperty("User-Agent", "WMS-EAM-PDA-Updater")
+                                    }
+                                    val code = c.responseCode
+                                    if (code in 301..308) {
+                                        val loc = c.getHeaderField("Location") ?: ""
+                                        c.disconnect()
+                                        if (!loc.startsWith("https://")) break
+                                        currentUrl = loc
+                                    } else {
+                                        conn = c
+                                        break
+                                    }
+                                }
+                                if (conn == null || conn.responseCode != 200) {
+                                    conn?.disconnect()
+                                    uiHandler.post { result.success(mapOf("ok" to false, "error" to "Tải APK thất bại")) }
+                                    return@thread
+                                }
+                                conn.inputStream.use { input ->
+                                    FileOutputStream(apkFile).use { output ->
+                                        input.copyTo(output, 16384)
+                                    }
+                                }
+                                conn.disconnect()
+                                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                uiHandler.post {
+                                    startActivity(intent)
+                                    result.success(mapOf("ok" to true))
+                                }
+                            } catch (e: Throwable) {
+                                uiHandler.post {
+                                    result.success(mapOf("ok" to false, "error" to (e.message ?: "Lỗi cập nhật")))
+                                }
+                            }
+                        }
+                    }
                 }
                 "saveUserSession" -> {
                     val session = call.argument<String>("session")
@@ -743,8 +837,119 @@ class MainActivity : FlutterActivity() {
         return (Build.MODEL ?: "PDA").replace(" ", "_").uppercase(Locale.US)
     }
 
+    private fun hexToBytes(hex: String): ByteArray? {
+        if (hex.isEmpty() || (hex.length and 1) != 0) return null
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val v = hex.substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+
+    private fun resolvePublicKeyModulusBytes(): ByteArray? {
+        return try {
+            val chunks = arrayOf(
+                "557E38F52F40B7B34A92ECE640C82BB3F9F15B5E5A4F6BD480EEE9C043AD22D2C36A1E674F3EDD85F34AE0AB8DB33895733D0F8333CEBDFA2F0B30AC09F078FB",
+                "9E71D0C777DEAA042EE7B572F95F87C6FAEBD4BB3C76BFD26B8807096E1782351814009900EE04324E8D6DC52FC6897C6FB4C694ABB107A5C5353E5BD128C59C",
+                "CC78C50F1DC1E639C3BFF14118158DF9F10A63A4BDBBE63F0AA5F2E3A37CA5AE4943A4AD9393BB901B320DFE184C80DDD97DFD61EDD511062219D19F2D1159CF",
+                "EDDB6A6635F40455F72CE7F71CC0DA35EE89C95227546C7CC664F593A85F0D0842378B669267B9B92B9C70483D62CE2A52465982A75BB3662B865AD10B9C591B"
+            )
+            val enc = hexToBytes(chunks.joinToString("")) ?: return null
+            if (enc.size != 256) return null
+            val mod = ByteArray(enc.size)
+            for (i in enc.indices) {
+                val mask = ((i * 73 + 0xA7) xor 0x5A) and 0xFF
+                mod[i] = ((enc[i].toInt() and 0xFF) xor mask).toByte()
+            }
+            val expectedFp = hexToBytes("117D6978BE090AEBD695F149664EA778B846C30373A0C7A50F2FE088539FF9CE") ?: return null
+            val actualFp = MessageDigest.getInstance("SHA-256").digest(mod)
+            if (!MessageDigest.isEqual(actualFp, expectedFp)) return null
+            mod
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun derivePdaStoreKey(): ByteArray {
+        val deviceId = getPdaMachineId()
+        val mat = "WmsPda.Store.v3|$deviceId|117D6978BE090AEBD695F149664EA778B846C30373A0C7A50F2FE088539FF9CE"
+        return MessageDigest.getInstance("SHA-256").digest(mat.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun sealPdaStore(plaintext: String): String? {
+        return try {
+            val nonce = ByteArray(12)
+            SecureRandom().nextBytes(nonce)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(derivePdaStoreKey(), "AES"), GCMParameterSpec(128, nonce))
+            val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(nonce.size + ct.size)
+            System.arraycopy(nonce, 0, combined, 0, nonce.size)
+            System.arraycopy(ct, 0, combined, nonce.size, ct.size)
+            "WMP3:" + Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun openPdaStore(stored: String): String? {
+        if (stored.isBlank()) return null
+        if (!stored.startsWith("WMP3:")) return null
+        return try {
+            val combined = Base64.decode(stored.substring(5), Base64.DEFAULT)
+            if (combined.size < 28) return null
+            val nonce = combined.copyOfRange(0, 12)
+            val ct = combined.copyOfRange(12, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(derivePdaStoreKey(), "AES"), GCMParameterSpec(128, nonce))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readPdaShadowLastSeenMs(): Long? {
+        return try {
+            val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            val raw = prefs.getString("pda_last_seen_utc", "") ?: ""
+            val plain = openPdaStore(raw) ?: return null
+            plain.trim().toLongOrNull()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun writePdaShadowLastSeenUtc(nowMs: Long) {
+        try {
+            val existing = readPdaShadowLastSeenMs()
+            val best = if (existing != null && existing > nowMs) existing else nowMs
+            val sealed = sealPdaStore(best.toString()) ?: return
+            val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            prefs.edit().putString("pda_last_seen_utc", sealed).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun parseUtcIsoMillis(iso: String): Long? {
+        val clean = iso.trim()
+        if (clean.isEmpty()) return null
+        val patterns = arrayOf("yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
+        for (p in patterns) {
+            try {
+                val sdf = SimpleDateFormat(p, Locale.US)
+                sdf.timeZone = TimeZone.getTimeZone("UTC")
+                val dt = sdf.parse(clean)
+                if (dt != null) return dt.time
+            } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
     private fun deriveLicenseEnvelopeKey(): ByteArray {
-        val modB64 = "qNRbLb4OsE//8Dd2Cc7UB5QryBZbsdy4pXyiwLobTfZeIB2f/lD6GaZIGxvklafBfse86xJQ6vbquVuMkKZ3PyMb818m0G24W8UuIvCZOLLXcYez/cjI/o7aDMnXYa3RRR7DIXHA425bT9a1BiDWaKI0tbxK7xBpQEcVu4g+ChixUiZXDA9hRfZdqlHRk/LNHFBwbDzF0dOvtzlj2kpKClsJJ9WifRyMzrB2zvHqnw1UB86JTMvGimcrOj80x9aL0DHJfuR6Q2kCjvwnlYblwUOTGtpmapvQo7Z+O5GpomyfvcheY8neZb7eS7iUBBG+H3yqKsaFJCoudPGx0goWHw=="
+        val modBytesRaw = resolvePublicKeyModulusBytes() ?: ByteArray(0)
+        val modB64 = Base64.encodeToString(modBytesRaw, Base64.NO_WRAP)
         val a = intArrayOf(0x9A, 0x3F, 0xC1, 0x54, 0x28, 0xE7, 0x6B, 0x12, 0xD4, 0x09, 0x73, 0xBC, 0x45, 0x8E, 0xA1, 0x6D)
         val b = intArrayOf(0xF3, 0x52, 0x89, 0x1E, 0xC7, 0x40, 0x2A, 0xD5, 0x68, 0xB1, 0x3C, 0x94, 0x0F, 0xE2, 0x76, 0xAB)
         val prefix = "WMS_AES_GCM_V2:".toByteArray(Charsets.UTF_8)
@@ -825,10 +1030,9 @@ class MainActivity : FlutterActivity() {
             val signature = obj.optString("signature", "").trim()
             if (machineId.isEmpty() || signature.isEmpty()) return emptyMap
 
-            val modB64 = "qNRbLb4OsE//8Dd2Cc7UB5QryBZbsdy4pXyiwLobTfZeIB2f/lD6GaZIGxvklafBfse86xJQ6vbquVuMkKZ3PyMb818m0G24W8UuIvCZOLLXcYez/cjI/o7aDMnXYa3RRR7DIXHA425bT9a1BiDWaKI0tbxK7xBpQEcVu4g+ChixUiZXDA9hRfZdqlHRk/LNHFBwbDzF0dOvtzlj2kpKClsJJ9WifRyMzrB2zvHqnw1UB86JTMvGimcrOj80x9aL0DHJfuR6Q2kCjvwnlYblwUOTGtpmapvQo7Z+O5GpomyfvcheY8neZb7eS7iUBBG+H3yqKsaFJCoudPGx0goWHw=="
-            val expB64 = "AQAB"
-            val mod = BigInteger(1, Base64.decode(modB64, Base64.DEFAULT))
-            val exp = BigInteger(1, Base64.decode(expB64, Base64.DEFAULT))
+            val modBytes = resolvePublicKeyModulusBytes() ?: return emptyMap
+            val mod = BigInteger(1, modBytes)
+            val exp = BigInteger(1, byteArrayOf(0x01, 0x00, 0x01))
             val pubKey = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(mod, exp))
             val fields = listOf("WMS_LIC_V1", licenseId, customer, deviceType, machineId, createdAt, expireDate)
             val payload = fields.joinToString(".") { f ->
@@ -862,6 +1066,44 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun verifyAppLicenseV2Signature(
+        licenseKey: String,
+        customer: String,
+        productCode: String,
+        machineId: String,
+        expireDate: String,
+        issuedAtUtc: String,
+        offlineUntilUtc: String,
+        offlineGraceDays: Int,
+        signature: String
+    ): Boolean {
+        if (signature.isBlank()) return false
+        return try {
+            val modBytes = resolvePublicKeyModulusBytes() ?: return false
+            val mod = BigInteger(1, modBytes)
+            val exp = BigInteger(1, byteArrayOf(0x01, 0x00, 0x01))
+            val pubKey = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(mod, exp))
+            fun b64(s: String): String = Base64.encodeToString(s.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            val payload = listOf(
+                "WMS_APP_LIC_V2",
+                b64(licenseKey),
+                b64(customer),
+                b64(productCode),
+                b64(machineId),
+                b64(expireDate),
+                b64(issuedAtUtc),
+                b64(offlineUntilUtc),
+                offlineGraceDays.toString()
+            ).joinToString("|")
+            val verifier = Signature.getInstance("SHA256withRSA")
+            verifier.initVerify(pubKey)
+            verifier.update(payload.toByteArray(Charsets.UTF_8))
+            verifier.verify(Base64.decode(signature.trim(), Base64.DEFAULT))
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun verifyOnlineLicenseJson(rawJson: String): Map<String, Any> {
         val deviceId = getPdaMachineId()
         val emptyMap = mapOf<String, Any>(
@@ -879,19 +1121,47 @@ class MainActivity : FlutterActivity() {
         if (rawJson.isBlank()) return emptyMap
         return try {
             val obj = JSONObject(rawJson)
-            val licenseKey = obj.optString("licenseKey", "").trim()
+            val licenseKey = obj.optString("licenseKey", "").trim().uppercase(Locale.US)
             val customer = obj.optString("customer", "").trim()
             val productCode = obj.optString("productCode", "").trim()
             val machineId = obj.optString("machineId", "").trim().uppercase(Locale.US)
             val expireDate = obj.optString("expireDate", "").trim()
+            val issuedAtUtc = obj.optString("issuedAtUtc", "").trim()
+            val offlineUntilUtc = obj.optString("offlineUntilUtc", "").trim()
+            val offlineGraceDays = obj.optInt("offlineGraceDays", 7)
+            val signature = obj.optString("signature", "").trim()
+
+            if (licenseKey.isEmpty() || machineId.isEmpty() || signature.isEmpty()) return emptyMap
+            val sigOk = verifyAppLicenseV2Signature(
+                licenseKey,
+                customer,
+                productCode,
+                machineId,
+                expireDate,
+                issuedAtUtc,
+                offlineUntilUtc,
+                offlineGraceDays,
+                signature
+            )
+            if (!sigOk) return emptyMap
+
+            val nowMs = System.currentTimeMillis()
+            val shadowLastSeen = readPdaShadowLastSeenMs()
+            val clockRolledBack = shadowLastSeen != null && nowMs < shadowLastSeen - 2L * 3600L * 1000L
+            val offlineUntilMs = parseUtcIsoMillis(offlineUntilUtc)
+            val offlineExpired = offlineUntilMs != null && nowMs > offlineUntilMs
+
             val code = when {
-                machineId.isNotEmpty() && machineId != deviceId -> 2
+                machineId != deviceId -> 2
+                clockRolledBack || offlineExpired -> 1
                 expireDate.length == 10 -> {
                     val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                    if (expireDate < today) 1 else if (licenseKey.isNotEmpty() || productCode.isNotEmpty()) 0 else -1
+                    if (expireDate < today) 1 else 0
                 }
-                licenseKey.isNotEmpty() -> 0
                 else -> -1
+            }
+            if (code == 0) {
+                writePdaShadowLastSeenUtc(nowMs)
             }
             mapOf(
                 "code" to code,
@@ -901,7 +1171,7 @@ class MainActivity : FlutterActivity() {
                 "customer" to customer,
                 "deviceType" to productCode,
                 "machineId" to machineId,
-                "createdAt" to "",
+                "createdAt" to issuedAtUtc,
                 "expireDate" to expireDate,
                 "source" to "online"
             )

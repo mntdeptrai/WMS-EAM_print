@@ -4,8 +4,15 @@ export const LICENSE_PRODUCT_CODE = 'WMS_DESKTOP';
 export const LICENSE_APP_VERSION = '2.0.0';
 export const DEFAULT_LICENSE_SERVER_URL = 'https://nhatminh.tech';
 
-const PUBLIC_KEY_MODULUS_B64 =
-  'qNRbLb4OsE//8Dd2Cc7UB5QryBZbsdy4pXyiwLobTfZeIB2f/lD6GaZIGxvklafBfse86xJQ6vbquVuMkKZ3PyMb818m0G24W8UuIvCZOLLXcYez/cjI/o7aDMnXYa3RRR7DIXHA425bT9a1BiDWaKIOtbxK7xBpQEcVu4g+ChixUiZXDA9hRfZdqlHRk/LNHFBwbDzF0dOvtzlj2kpKClSJJ9WifRyMzrB2zvHqnwlUB86JTMvGimcrOj80x9aL0DHJfuR6Q2kCjvwnlYblwUOTGtpmapvQo7Z+05GpomyfvcheY8neZb7eS7iUBBG+H3yqKsaFJCoudPGx0goWHw==';
+const TRUSTED_LICENSE_HOST = 'nhatminh.tech';
+const EXPECTED_KEY_FP_HEX = '117D6978BE090AEBD695F149664EA778B846C30373A0C7A50F2FE088539FF9CE';
+const OBFUSCATED_MODULUS_CHUNKS = [
+  '557E38F52F40B7B34A92ECE640C82BB3F9F15B5E5A4F6BD480EEE9C043AD22D2C36A1E674F3EDD85F34AE0AB8DB33895733D0F8333CEBDFA2F0B30AC09F078FB',
+  '9E71D0C777DEAA042EE7B572F95F87C6FAEBD4BB3C76BFD26B8807096E1782351814009900EE04324E8D6DC52FC6897C6FB4C694ABB107A5C5353E5BD128C59C',
+  'CC78C50F1DC1E639C3BFF14118158DF9F10A63A4BDBBE63F0AA5F2E3A37CA5AE4943A4AD9393BB901B320DFE184C80DDD97DFD61EDD511062219D19F2D1159CF',
+  'EDDB6A6635F40455F72CE7F71CC0DA35EE89C95227546C7CC664F593A85F0D0842378B669267B9B92B9C70483D62CE2A52465982A75BB3662B865AD10B9C591B',
+];
+const ENVELOPE_PREFIX = 'WML3:';
 
 export interface AppLicenseCertificate {
   licenseKey: string;
@@ -44,13 +51,35 @@ function b64ToB64Url(b64: string): string {
   return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function utf8ToBase64(s: string): string {
-  const bytes = new TextEncoder().encode(s ?? '');
+function bytesToBase64(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) {
     bin += String.fromCharCode(bytes[i]);
   }
   return btoa(bin);
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).toUpperCase().padStart(2, '0');
+  }
+  return out;
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!hex || hex.length % 2 !== 0) return null;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    const v = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    if (Number.isNaN(v)) return null;
+    out[i] = v;
+  }
+  return out;
+}
+
+function utf8ToBase64(s: string): string {
+  return bytesToBase64(new TextEncoder().encode(s ?? ''));
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -62,11 +91,33 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+async function resolvePublicKeyModulusB64Url(): Promise<string | null> {
+  const enc = hexToBytes(OBFUSCATED_MODULUS_CHUNKS.join(''));
+  if (!enc || enc.length !== 256) return null;
+  const mod = new Uint8Array(enc.length);
+  for (let i = 0; i < enc.length; i++) {
+    const mask = ((i * 73 + 0xa7) ^ 0x5a) & 0xff;
+    mod[i] = enc[i] ^ mask;
+  }
+  const fpBuf = await crypto.subtle.digest('SHA-256', mod);
+  const fpHex = bytesToHex(new Uint8Array(fpBuf));
+  if (fpHex !== EXPECTED_KEY_FP_HEX) return null;
+  return b64ToB64Url(bytesToBase64(mod));
+}
+
 function normalizeServerUrl(url?: string): string {
   let u = (url || DEFAULT_LICENSE_SERVER_URL).trim().replace(/\/+$/, '');
   if (!u) u = DEFAULT_LICENSE_SERVER_URL;
   if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
-  return u;
+  try {
+    const parsed = new URL(u);
+    const host = parsed.hostname.toLowerCase();
+    const trusted = host === TRUSTED_LICENSE_HOST || host.endsWith(`.${TRUSTED_LICENSE_HOST}`);
+    if (!trusted || parsed.protocol !== 'https:') return DEFAULT_LICENSE_SERVER_URL;
+    return parsed.origin;
+  } catch {
+    return DEFAULT_LICENSE_SERVER_URL;
+  }
 }
 
 export async function getMachineInfo(): Promise<MachineInfo> {
@@ -118,11 +169,13 @@ function buildCanonicalPayload(cert: AppLicenseCertificate): string {
 export async function verifyCertificateSignature(cert: AppLicenseCertificate | null): Promise<boolean> {
   if (!cert || !cert.signature) return false;
   try {
+    const modB64Url = await resolvePublicKeyModulusB64Url();
+    if (!modB64Url) return false;
     const key = await crypto.subtle.importKey(
       'jwk',
       {
         kty: 'RSA',
-        n: b64ToB64Url(PUBLIC_KEY_MODULUS_B64),
+        n: modB64Url,
         e: 'AQAB',
         alg: 'RS256',
         ext: true,
@@ -144,28 +197,100 @@ export async function verifyCertificateSignature(cert: AppLicenseCertificate | n
   }
 }
 
+async function deriveStorageAesKey(): Promise<CryptoKey> {
+  const mid = await getMachineId();
+  const mat = new TextEncoder().encode(`WmsMac.LicStore.v3|${mid}|${LICENSE_PRODUCT_CODE}`);
+  const hash = await crypto.subtle.digest('SHA-256', mat);
+  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function sealMachinePayload(plaintext: string): Promise<string> {
+  const key = await deriveStorageAesKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new TextEncoder().encode(plaintext);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data));
+  const combined = new Uint8Array(iv.length + ct.length);
+  combined.set(iv, 0);
+  combined.set(ct, iv.length);
+  return `${ENVELOPE_PREFIX}${bytesToBase64(combined)}`;
+}
+
+async function openMachinePayload(stored: string): Promise<string | null> {
+  if (!stored || !stored.startsWith(ENVELOPE_PREFIX)) return null;
+  try {
+    const combined = base64ToBytes(stored.slice(ENVELOPE_PREFIX.length));
+    if (combined.length < 28) return null;
+    const iv = combined.slice(0, 12);
+    const ct = combined.slice(12);
+    const key = await deriveStorageAesKey();
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    return new TextDecoder().decode(plain);
+  } catch {
+    return null;
+  }
+}
+
+async function readShadowLastSeenMs(): Promise<number | null> {
+  try {
+    const raw = await invoke<string | null>('read_store_file', { filename: 'app_license_sync' });
+    if (!raw) return null;
+    const plain = await openMachinePayload(raw.trim());
+    if (!plain) return null;
+    const ts = Date.parse(plain);
+    return Number.isNaN(ts) ? null : ts;
+  } catch {
+    return null;
+  }
+}
+
+async function writeShadowLastSeenUtc(isoUtc: string): Promise<void> {
+  try {
+    const incoming = Date.parse(isoUtc);
+    if (Number.isNaN(incoming)) return;
+    const existing = await readShadowLastSeenMs();
+    const best = existing !== null && existing > incoming ? new Date(existing).toISOString().replace(/\.\d+Z$/, 'Z') : isoUtc;
+    const sealed = await sealMachinePayload(best);
+    await invoke('write_store_file', { filename: 'app_license_sync', content: sealed });
+  } catch {
+  }
+}
+
 async function loadLocalCertificate(): Promise<AppLicenseCertificate | null> {
   try {
     const raw = await invoke<string | null>('read_store_file', { filename: 'app_license' });
-    if (raw) {
-      const parsed = JSON.parse(raw) as AppLicenseCertificate;
-      if (parsed && parsed.licenseKey) {
-        currentCert = parsed;
+    if (raw && raw.trim()) {
+      let jsonStr: string | null = null;
+      let migrated = false;
+      if (raw.trim().startsWith(ENVELOPE_PREFIX)) {
+        jsonStr = await openMachinePayload(raw.trim());
+      } else if (raw.trim().startsWith('{')) {
+        jsonStr = raw.trim();
+        migrated = true;
+      }
+      if (jsonStr) {
+        const parsed = JSON.parse(jsonStr) as AppLicenseCertificate;
+        if (parsed && parsed.licenseKey) {
+          currentCert = parsed;
+          if (migrated && (await verifyCertificateSignature(parsed))) {
+            await saveLocalCertificate(parsed);
+          }
+          return parsed;
+        }
+      }
+    }
+  } catch {
+  }
+  try {
+    const legacy = localStorage.getItem('wms_macos_license');
+    if (legacy) {
+      localStorage.removeItem('wms_macos_license');
+      const parsed = JSON.parse(legacy) as AppLicenseCertificate;
+      if (parsed && parsed.licenseKey && (await verifyCertificateSignature(parsed))) {
+        await saveLocalCertificate(parsed);
         return parsed;
       }
     }
   } catch {
-    const local = localStorage.getItem('wms_macos_license');
-    if (local) {
-      try {
-        const parsed = JSON.parse(local) as AppLicenseCertificate;
-        if (parsed && parsed.licenseKey) {
-          currentCert = parsed;
-          return parsed;
-        }
-      } catch {
-      }
-    }
   }
   currentCert = null;
   return null;
@@ -173,11 +298,28 @@ async function loadLocalCertificate(): Promise<AppLicenseCertificate | null> {
 
 async function saveLocalCertificate(cert: AppLicenseCertificate | null): Promise<void> {
   currentCert = cert;
-  const content = cert ? JSON.stringify(cert) : '';
-  if (cert) localStorage.setItem('wms_macos_license', content);
-  else localStorage.removeItem('wms_macos_license');
   try {
-    await invoke('write_store_file', { filename: 'app_license', content });
+    localStorage.removeItem('wms_macos_license');
+  } catch {
+  }
+  if (!cert) {
+    try {
+      await invoke('write_store_file', { filename: 'app_license', content: '' });
+    } catch {
+    }
+    return;
+  }
+  const normalized: AppLicenseCertificate = {
+    ...cert,
+    serverUrl: normalizeServerUrl(cert.serverUrl),
+  };
+  currentCert = normalized;
+  try {
+    const sealed = await sealMachinePayload(JSON.stringify(normalized));
+    await invoke('write_store_file', { filename: 'app_license', content: sealed });
+    if (normalized.lastSeenUtc) {
+      await writeShadowLastSeenUtc(normalized.lastSeenUtc);
+    }
   } catch {
   }
 }
@@ -433,7 +575,11 @@ export async function validateLicenseOnStartup(): Promise<{ ok: boolean; reason:
 
   const now = Date.now();
   const lastSeen = Date.parse(cert.lastSeenUtc);
-  if (!Number.isNaN(lastSeen) && now < lastSeen - 2 * 3600 * 1000) {
+  const shadowLastSeen = await readShadowLastSeenMs();
+  if (
+    (!Number.isNaN(lastSeen) && now < lastSeen - 2 * 3600 * 1000) ||
+    (shadowLastSeen !== null && now < shadowLastSeen - 2 * 3600 * 1000)
+  ) {
     return {
       ok: false,
       reason: 'Đồng hồ hệ thống bị chỉnh lùi. Vui lòng đồng bộ giờ và kết nối Internet để xác thực bản quyền.',

@@ -257,6 +257,25 @@ class OnlineLicenseClient {
     }
     var productCode = _pickStr(sources, ['productCode', 'product_code', 'deviceType']);
     if (productCode.isEmpty) productCode = defaultProductCode;
+    final issuedAtUtc = _pickStr(sources, ['issuedAtUtc', 'issued_at_utc', 'createdAt']);
+    final offlineUntilUtc = _pickStr(sources, ['offlineUntilUtc', 'offline_until_utc']);
+    final signature = _pickStr(sources, ['signature']);
+    final certMachineId = _pickStr(sources, ['machineId', 'machine_id']);
+    var offlineGraceDays = 7;
+    for (final src in sources) {
+      final rawDays = src['offlineGraceDays'] ?? src['offline_grace_days'];
+      if (rawDays is int && rawDays > 0) {
+        offlineGraceDays = rawDays;
+        break;
+      }
+      if (rawDays is String) {
+        final parsedDays = int.tryParse(rawDays.trim());
+        if (parsedDays != null && parsedDays > 0) {
+          offlineGraceDays = parsedDays;
+          break;
+        }
+      }
+    }
 
     return {
       'ok': ok,
@@ -266,8 +285,12 @@ class OnlineLicenseClient {
         'licenseKey': licKey,
         'customer': customer,
         'productCode': productCode,
-        'machineId': machineId.trim().toUpperCase(),
+        'machineId': (certMachineId.isNotEmpty ? certMachineId : machineId).trim().toUpperCase(),
         'expireDate': expireDate,
+        'issuedAtUtc': issuedAtUtc,
+        'offlineUntilUtc': offlineUntilUtc,
+        'offlineGraceDays': offlineGraceDays,
+        'signature': signature,
         'certificateB64': certB64,
       },
     };
@@ -284,16 +307,107 @@ class Utouch2WmsApp extends StatefulWidget {
 
 class _Utouch2WmsAppState extends State<Utouch2WmsApp> {
   static const MethodChannel _triggerChannel = MethodChannel('com.kholocal.pda/trigger');
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   Map<String, dynamic>? _account;
   Map<String, dynamic> _licenseInfo = const {'code': -1, 'deviceId': ''};
   String _serverUrl = '';
   bool _ready = false;
+  bool _updateChecked = false;
 
   @override
   void initState() {
     super.initState();
     _account = widget.initialAccount;
     _restoreSession();
+    _checkAppUpdate();
+  }
+
+  List<int>? _parseSemver(String raw) {
+    final clean = raw.trim().replaceFirst(RegExp(r'^[vV]'), '').split('-').first;
+    final parts = clean.split('.').map((p) => int.tryParse(p) ?? -1).toList();
+    if (parts.length < 2 || parts[0] < 0 || parts[1] < 0) return null;
+    return [parts[0], parts[1], parts.length >= 3 && parts[2] >= 0 ? parts[2] : 0];
+  }
+
+  bool _isNewerVersion(String remote, String current) {
+    final r = _parseSemver(remote);
+    final c = _parseSemver(current);
+    if (r == null || c == null) return false;
+    if (r[0] != c[0]) return r[0] > c[0];
+    if (r[1] != c[1]) return r[1] > c[1];
+    return r[2] > c[2];
+  }
+
+  Future<void> _checkAppUpdate() async {
+    if (_updateChecked || Platform.environment.containsKey('FLUTTER_TEST')) return;
+    _updateChecked = true;
+    try {
+      await Future.delayed(const Duration(seconds: 3));
+      final curVerRaw = await _triggerChannel.invokeMethod('getAppVersion');
+      final curVer = (curVerRaw?.toString() ?? '1.0.0').trim();
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      try {
+        final req = await client.getUrl(
+          Uri.parse('https://api.github.com/repos/mntdeptrai/WMS-EAM_print/releases/latest'),
+        );
+        req.headers.set('Accept', 'application/vnd.github+json');
+        req.headers.set('User-Agent', 'WMS-EAM-PDA-Updater');
+        final resp = await req.close().timeout(const Duration(seconds: 10));
+        if (resp.statusCode != 200) return;
+        final body = await resp.transform(utf8.decoder).join();
+        final data = jsonDecode(body);
+        if (data is! Map) return;
+        final tag = (data['tag_name']?.toString() ?? '').trim();
+        if (tag.isEmpty || !_isNewerVersion(tag, curVer)) return;
+        final assets = data['assets'];
+        String apkUrl = '';
+        if (assets is List) {
+          for (final a in assets) {
+            if (a is Map && (a['name']?.toString() ?? '').toLowerCase().endsWith('.apk')) {
+              apkUrl = (a['browser_download_url']?.toString() ?? '').trim();
+              break;
+            }
+          }
+        }
+        if (!apkUrl.startsWith('https://') || !mounted) return;
+        final navCtx = _navigatorKey.currentContext;
+        if (navCtx == null) return;
+        showDialog<void>(
+          context: navCtx,
+          builder: (ctx) {
+            bool downloading = false;
+            return StatefulBuilder(
+              builder: (ctx2, setDlg) => AlertDialog(
+                title: Text('Có bản cập nhật $tag'),
+                content: Text(
+                  downloading
+                      ? 'Đang tải gói cài đặt APK...'
+                      : 'Phiên bản hiện tại: v$curVer. Bạn có muốn tải và cập nhật tự động ngay không?',
+                ),
+                actions: downloading
+                    ? const []
+                    : [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx2).pop(),
+                          child: const Text('Để sau'),
+                        ),
+                        ElevatedButton(
+                          onPressed: () async {
+                            setDlg(() => downloading = true);
+                            await _triggerChannel.invokeMethod('downloadAndInstallApk', {'url': apkUrl});
+                            if (ctx2.mounted) Navigator.of(ctx2).pop();
+                          },
+                          child: const Text('Cập nhật ngay'),
+                        ),
+                      ],
+              ),
+            );
+          },
+        );
+      } finally {
+        client.close();
+      }
+    } catch (_) {}
   }
 
   Future<void> _restoreSession() async {
@@ -413,6 +527,7 @@ class _Utouch2WmsAppState extends State<Utouch2WmsApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'WMS UTouch 2',
       debugShowCheckedModeBanner: false,
       builder: (context, child) {

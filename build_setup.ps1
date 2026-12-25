@@ -33,6 +33,23 @@ if ((Test-Path (Join-Path $rustCoreDir "Cargo.toml")) -and (-not (Test-Path $rus
     }
 }
 
+$verStr = "1.0.13"
+if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -match '^v?(\d+\.\d+\.\d+)') {
+    $verStr = $Matches[1]
+} elseif (Test-Path (Join-Path $root "macos_desktop\package.json")) {
+    $pkgJson = Get-Content (Join-Path $root "macos_desktop\package.json") -Raw
+    if ($pkgJson -match '"version"\s*:\s*"(\d+\.\d+\.\d+)"') {
+        $verStr = $Matches[1]
+    }
+}
+$asmInfoPath = Join-Path $srcDir "AssemblyInfo.cs"
+if (Test-Path $asmInfoPath) {
+    $asmContent = Get-Content $asmInfoPath -Raw
+    $asmContent = [regex]::Replace($asmContent, 'AssemblyVersion\("[^"]+"\)', ('AssemblyVersion("' + $verStr + '.0")'))
+    $asmContent = [regex]::Replace($asmContent, 'AssemblyFileVersion\("[^"]+"\)', ('AssemblyFileVersion("' + $verStr + '.0")'))
+    Set-Content -Path $asmInfoPath -Value $asmContent -Encoding UTF8 -NoNewline
+}
+
 & $csc /nologo /target:winexe /platform:x86 /optimize+ `
     "/win32icon:$srcDir\app.ico" `
     "/out:$appOut" `

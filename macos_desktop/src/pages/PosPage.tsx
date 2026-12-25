@@ -99,13 +99,17 @@ export function PosPage({ account, onNotify }: PosPageProps) {
   const scanInputRef = useRef<HTMLInputElement | null>(null);
   const cfg = loadAppConfig();
 
+  const loadSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const [its, assts, custs] = await Promise.all([
         api.getItems(),
         api.getAssets().catch(() => [] as WmsAsset[]),
         api.getCustomers().catch(() => [] as WmsCustomer[]),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setItems(its);
       setAssets(assts);
       setCustomers(custs);
@@ -120,6 +124,7 @@ export function PosPage({ account, onNotify }: PosPageProps) {
 
   const rfidHandlerRef = useRef<(epc: string) => void>(() => {});
   rfidHandlerRef.current = (epc: string) => {
+    if (submitting || billPreview !== null || showReturnReasonModal) return;
     handleScanSubmit(epc, mode === 'return');
   };
 
@@ -467,6 +472,18 @@ export function PosPage({ account, onNotify }: PosPageProps) {
         vat_percent: billPreview.vatPercent,
         payment_method: paymentMethod,
       });
+      const soldEpcSet = new Set(
+        billPreview.items.flatMap((l) => l.epcs.map((e) => e.trim().toUpperCase())),
+      );
+      if (soldEpcSet.size > 0) {
+        loadSeqRef.current += 1;
+        setAssets((prev) =>
+          prev.map((a) => {
+            const epc = (a.epc || a.rfid_epc || '').trim().toUpperCase();
+            return soldEpcSet.has(epc) ? { ...a, status: 'SOLD' } : a;
+          }),
+        );
+      }
       const finalCode = String(res?.code ?? res?.order_code ?? billPreview.code);
       onNotify(`Thanh toán thành công hóa đơn ${finalCode}.`);
       setBillPreview({
@@ -542,6 +559,18 @@ export function PosPage({ account, onNotify }: PosPageProps) {
         account_id: account.id,
         salesperson_name: account.full_name || account.username,
       });
+      const returnedEpcSet = new Set(
+        returnCart.flatMap((l) => l.epcs.map((e) => e.trim().toUpperCase())),
+      );
+      if (returnedEpcSet.size > 0) {
+        loadSeqRef.current += 1;
+        setAssets((prev) =>
+          prev.map((a) => {
+            const epc = (a.epc || a.rfid_epc || '').trim().toUpperCase();
+            return returnedEpcSet.has(epc) ? { ...a, status: 'IN_STOCK' } : a;
+          }),
+        );
+      }
       onNotify('Đã xác nhận hoàn hàng thành công.');
       setReturnCart([]);
       setSelectedReturnSku('');

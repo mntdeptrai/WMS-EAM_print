@@ -674,6 +674,21 @@ namespace WmsNative
                         _customerDisplayCheckoutActive = true;
                         try
                         {
+                            var soldEpcs = new List<string>();
+                            for (int i = 0; i < itemsList.Count; i++)
+                            {
+                                var it = itemsList[i];
+                                if (it.ContainsKey("epcs") && it["epcs"] is List<string>)
+                                {
+                                    soldEpcs.AddRange((List<string>)it["epcs"]);
+                                }
+                                else if (it.ContainsKey("epc") && it["epc"] != null)
+                                {
+                                    string oneEpc = it["epc"].ToString().Trim();
+                                    if (!string.IsNullOrEmpty(oneEpc)) soldEpcs.Add(oneEpc);
+                                }
+                            }
+                            ApplyOptimisticAssetStatus(soldEpcs, "SOLD", null, null, null);
                             _posCart.Clear();
                             _posScannedEpcs.Clear();
                             _posCouponManualOverride = false;
@@ -994,6 +1009,16 @@ namespace WmsNative
                     UseWaitCursor = false;
                     if (returnOk)
                     {
+                        var returnedEpcs = new List<string>();
+                        for (int i = 0; i < itemsList.Count; i++)
+                        {
+                            var it = itemsList[i];
+                            if (it.ContainsKey("epcs") && it["epcs"] is List<string>)
+                            {
+                                returnedEpcs.AddRange((List<string>)it["epcs"]);
+                            }
+                        }
+                        ApplyOptimisticAssetStatus(returnedEpcs, "IN_STOCK", null, null, null);
                         Notify("Đã hoàn hàng " + totalQty + " sản phẩm · " + Ui.Money(total) + " (" + reason + ")");
                         _returnCart.Clear();
                         _returnScannedEpcs.Clear();
@@ -1177,8 +1202,51 @@ namespace WmsNative
             form.ShowDialog(this);
         }
 
+        private void ApplyOptimisticAssetStatus(IEnumerable<string> epcs, string newStatus, string itemId, string sku, string binId)
+        {
+            if (epcs == null || string.IsNullOrEmpty(newStatus)) return;
+            Interlocked.Increment(ref _catalogLoadSeq);
+            if (_assetItems == null) _assetItems = new List<Dictionary<string, object>>();
+            var byEpc = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _assetItems.Count; i++)
+            {
+                string existingEpc = SafeString(_assetItems[i], "rfid_epc").Trim();
+                if (!string.IsNullOrEmpty(existingEpc) && !byEpc.ContainsKey(existingEpc))
+                {
+                    byEpc[existingEpc] = _assetItems[i];
+                }
+            }
+            foreach (var raw in epcs)
+            {
+                string epc = (raw ?? "").Trim().ToUpperInvariant();
+                if (string.IsNullOrEmpty(epc)) continue;
+                Dictionary<string, object> existing;
+                if (byEpc.TryGetValue(epc, out existing))
+                {
+                    existing["status"] = newStatus;
+                    if (!string.IsNullOrEmpty(itemId)) existing["item_id"] = itemId;
+                    if (!string.IsNullOrEmpty(sku)) existing["sku"] = sku;
+                    if (binId != null) existing["bin_id"] = binId;
+                }
+                else
+                {
+                    var created = new Dictionary<string, object>
+                    {
+                        { "rfid_epc", epc },
+                        { "status", newStatus },
+                        { "item_id", itemId ?? "" },
+                        { "sku", sku ?? "" },
+                        { "bin_id", binId ?? "" }
+                    };
+                    _assetItems.Add(created);
+                    byEpc[epc] = created;
+                }
+            }
+        }
+
         private void LoadCatalogData()
         {
+            int loadSeq = Interlocked.Increment(ref _catalogLoadSeq);
             SafeThread.Run((state) =>
             {
                 var items = ApiClient.Instance.GetItems();
@@ -1186,6 +1254,7 @@ namespace WmsNative
                 var salesOrders = ApiClient.Instance.GetSalesOrders(null, null);
                 SafeInvoke(() =>
                 {
+                    if (loadSeq != _catalogLoadSeq) return;
                     _catalogItems = items;
                     _assetItems = assets;
                     _posSalesOrders = salesOrders ?? new List<Dictionary<string, object>>();
@@ -3315,11 +3384,17 @@ namespace WmsNative
 
         private void AddInboundEpcs(string raw)
         {
-            if (string.IsNullOrEmpty(raw)) return;
-            int prevLineCount = _inboundDraftLines.Count;
-            int targetIdx = EnsureTargetInboundLine();
-            bool createdLine = _inboundDraftLines.Count != prevLineCount;
-            if (targetIdx < 0 || targetIdx >= _inboundDraftLines.Count)
+            if (string.IsNullOrEmpty(raw) || _inboundSubmitBusy) return;
+            InboundDraftLine candidateLine = null;
+            if (_inboundActiveLineIndex >= 0 && _inboundActiveLineIndex < _inboundDraftLines.Count)
+            {
+                candidateLine = _inboundDraftLines[_inboundActiveLineIndex];
+            }
+            else
+            {
+                candidateLine = BuildLineFromCurrentCombos();
+            }
+            if (candidateLine == null)
             {
                 Notify("Vui lòng chọn sản phẩm trong danh mục trước khi quét thẻ.", true);
                 return;
@@ -3331,26 +3406,39 @@ namespace WmsNative
                 var fallback = raw.Trim().ToUpperInvariant();
                 if (fallback.Length >= 8) tags.Add(fallback);
             }
+            if (tags.Count == 0) return;
 
-            var targetLine = _inboundDraftLines[targetIdx];
-            var newUnique = new List<string>();
+            DateTime nowUtc = DateTime.UtcNow;
+            if (_recentlyCommittedInboundEpcs.Count > 0)
+            {
+                var expiredRecent = new List<string>();
+                foreach (var kv in _recentlyCommittedInboundEpcs)
+                {
+                    if ((nowUtc - kv.Value).TotalSeconds > 5.0) expiredRecent.Add(kv.Key);
+                }
+                for (int i = 0; i < expiredRecent.Count; i++) _recentlyCommittedInboundEpcs.Remove(expiredRecent[i]);
+            }
+
+            var acceptedEpcs = new List<string>();
+            var acceptedSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var rejectedInStock = new List<string>();
             var rejectedOtherItem = new List<string>();
             for (int i = 0; i < tags.Count; i++)
             {
                 var epc = tags[i];
                 if (string.IsNullOrEmpty(epc)) continue;
-                if (_inboundDraftEpcSet.Contains(epc)) continue;
+                if (_inboundDraftEpcSet.Contains(epc) || acceptedSeen.Contains(epc)) continue;
+                if (_recentlyCommittedInboundEpcs.ContainsKey(epc)) continue;
                 var existingAny = _assetItems != null ? _assetItems.Find(a =>
                     SafeString(a, "rfid_epc").Equals(epc, StringComparison.OrdinalIgnoreCase)) : null;
                 if (existingAny != null)
                 {
                     string exItemId = SafeString(existingAny, "item_id").Trim();
                     string exSku = SafeString(existingAny, "sku").Trim();
-                    bool diffById = !string.IsNullOrEmpty(exItemId) && !string.IsNullOrEmpty(targetLine.ItemId)
-                        && !exItemId.Equals(targetLine.ItemId, StringComparison.OrdinalIgnoreCase);
-                    bool diffBySku = string.IsNullOrEmpty(exItemId) && !string.IsNullOrEmpty(exSku) && !string.IsNullOrEmpty(targetLine.Sku)
-                        && !exSku.Equals(targetLine.Sku, StringComparison.OrdinalIgnoreCase);
+                    bool diffById = !string.IsNullOrEmpty(exItemId) && !string.IsNullOrEmpty(candidateLine.ItemId)
+                        && !exItemId.Equals(candidateLine.ItemId, StringComparison.OrdinalIgnoreCase);
+                    bool diffBySku = string.IsNullOrEmpty(exItemId) && !string.IsNullOrEmpty(exSku) && !string.IsNullOrEmpty(candidateLine.Sku)
+                        && !exSku.Equals(candidateLine.Sku, StringComparison.OrdinalIgnoreCase);
                     if (diffById || diffBySku)
                     {
                         if (!rejectedOtherItem.Contains(epc)) rejectedOtherItem.Add(epc);
@@ -3362,12 +3450,8 @@ namespace WmsNative
                         continue;
                     }
                 }
-                if (_inboundDraftEpcSet.Add(epc))
-                {
-                    targetLine.Epcs.Insert(0, epc);
-                    targetLine.EpcQuantities[epc] = 1;
-                    newUnique.Add(epc);
-                }
+                acceptedSeen.Add(epc);
+                acceptedEpcs.Add(epc);
             }
 
             if ((rejectedOtherItem.Count > 0 || rejectedInStock.Count > 0) && (DateTime.Now - _lastInboundRejectNotify).TotalMilliseconds >= 1800)
@@ -3385,7 +3469,27 @@ namespace WmsNative
                 }
             }
 
-            if (newUnique.Count > 0 || createdLine)
+            if (acceptedEpcs.Count == 0) return;
+
+            int prevLineCount = _inboundDraftLines.Count;
+            int targetIdx = EnsureTargetInboundLine();
+            bool createdLine = _inboundDraftLines.Count != prevLineCount;
+            if (targetIdx < 0 || targetIdx >= _inboundDraftLines.Count) return;
+
+            var targetLine = _inboundDraftLines[targetIdx];
+            int addedCount = 0;
+            for (int i = 0; i < acceptedEpcs.Count; i++)
+            {
+                string epc = acceptedEpcs[i];
+                if (_inboundDraftEpcSet.Add(epc))
+                {
+                    targetLine.Epcs.Insert(0, epc);
+                    targetLine.EpcQuantities[epc] = 1;
+                    addedCount++;
+                }
+            }
+
+            if (addedCount > 0 || createdLine)
             {
                 ScheduleInboundScanRender();
             }
@@ -3398,6 +3502,7 @@ namespace WmsNative
 
         private void HandleSubmitInbound()
         {
+            if (_inboundSubmitBusy) return;
             var submitLines = new List<Dictionary<string, object>>();
             int totalEpcs = 0;
             int totalUnits = 0;
@@ -3449,19 +3554,47 @@ namespace WmsNative
                 supplierName = supObj != null ? SafeString(supObj, "name") : selectedSupplier.Text;
             }
 
-            string savedCode;
-            int totalSaved;
-            string err;
-            if (ApiClient.Instance.CreateInboundReceipt(receiptCode, supplierId, supplierName, notes, _defaultWarehouseId, submitLines, out savedCode, out totalSaved, out err))
+            _inboundSubmitBusy = true;
+            try
             {
-                Notify("Đã lưu phiếu nhập " + (savedCode ?? receiptCode) + " · " + submitLines.Count + " dòng · " + (totalSaved > 0 ? totalSaved : totalEpcs) + " thẻ");
-                ResetInboundDraft(true);
-                LoadInboundData();
-                LoadCatalogData();
+                string savedCode;
+                int totalSaved;
+                string err;
+                if (ApiClient.Instance.CreateInboundReceipt(receiptCode, supplierId, supplierName, notes, _defaultWarehouseId, submitLines, out savedCode, out totalSaved, out err))
+                {
+                    DateTime commitUtc = DateTime.UtcNow;
+                    for (int i = 0; i < submitLines.Count; i++)
+                    {
+                        var sl = submitLines[i];
+                        var lineEpcs = sl["epcs"] as List<string>;
+                        if (lineEpcs != null && lineEpcs.Count > 0)
+                        {
+                            for (int e = 0; e < lineEpcs.Count; e++)
+                            {
+                                string epcKey = (lineEpcs[e] ?? "").Trim().ToUpperInvariant();
+                                if (!string.IsNullOrEmpty(epcKey)) _recentlyCommittedInboundEpcs[epcKey] = commitUtc;
+                            }
+                            ApplyOptimisticAssetStatus(
+                                lineEpcs,
+                                "IN_STOCK",
+                                SafeString(sl, "item_id"),
+                                SafeString(sl, "sku"),
+                                SafeString(sl, "bin_id"));
+                        }
+                    }
+                    Notify("Đã lưu phiếu nhập " + (savedCode ?? receiptCode) + " · " + submitLines.Count + " dòng · " + (totalSaved > 0 ? totalSaved : totalEpcs) + " thẻ");
+                    ResetInboundDraft(true);
+                    LoadInboundData();
+                    LoadCatalogData();
+                }
+                else
+                {
+                    Notify(string.IsNullOrEmpty(err) ? "Không thể lưu phiếu nhập. Kiểm tra kết nối máy chủ." : err, true);
+                }
             }
-            else
+            finally
             {
-                Notify(string.IsNullOrEmpty(err) ? "Không thể lưu phiếu nhập. Kiểm tra kết nối máy chủ." : err, true);
+                _inboundSubmitBusy = false;
             }
         }
 
@@ -6876,6 +7009,7 @@ namespace WmsNative
 
             if (IsActivePage(panelPos))
             {
+                if (_posCheckoutBusy || _customerDisplayCheckoutActive) return;
                 bool anyChanged = false;
                 for (int i = 0; i < tags.Count; i++)
                 {
@@ -6891,6 +7025,7 @@ namespace WmsNative
             }
             else if (IsActivePage(panelReturn))
             {
+                if (_posReturnBusy) return;
                 bool anyChanged = false;
                 for (int i = 0; i < tags.Count; i++)
                 {
@@ -6906,6 +7041,7 @@ namespace WmsNative
             }
             else if (IsActivePage(panelInbound))
             {
+                if (_inboundSubmitBusy) return;
                 var clean = raw.Trim();
                 if (MatchAndSelectProduct(clean))
                 {

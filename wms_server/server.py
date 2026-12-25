@@ -407,7 +407,21 @@ def init_db():
 
 def get_default_warehouse_id(conn):
     row = conn.execute("SELECT id FROM warehouses ORDER BY created_at ASC LIMIT 1").fetchone()
-    return str(row["id"] or "").strip() if row else ""
+    val = str(row["id"] or "").strip() if row else ""
+    return val or None
+
+def resolve_valid_warehouse_id(conn, candidate, fallback=None):
+    cand = str(candidate or "").strip()
+    if cand:
+        exists = conn.execute("SELECT id FROM warehouses WHERE id = ?", (cand,)).fetchone()
+        if exists:
+            return cand
+    fb = str(fallback or "").strip()
+    if fb:
+        exists = conn.execute("SELECT id FROM warehouses WHERE id = ?", (fb,)).fetchone()
+        if exists:
+            return fb
+    return get_default_warehouse_id(conn)
 
 def compute_inventory_trend(cur, mode, wh_id="", today=None):
     if today is None:
@@ -1613,8 +1627,11 @@ class WmsHandler(BaseHTTPRequestHandler):
                         asset_id = str(uuid.uuid4())
                         name = a.get("name") or ("Sản phẩm #" + epc)
                         b_code = (a.get("bin_code") or "").strip().upper()
-                        bin_id = a.get("bin_id") or bin_map.get(b_code)
-                        wh_id = str(a.get("warehouse_id") or "").strip() or fallback_wh_id
+                        raw_bin_id = str(a.get("bin_id") or "").strip()
+                        bin_id = raw_bin_id if raw_bin_id in bin_id_set else bin_map.get(b_code)
+                        if not bin_id:
+                            bin_id = None
+                        wh_id = resolve_valid_warehouse_id(conn, a.get("warehouse_id"), fallback_wh_id)
                         status = a.get("status") or "IN_STOCK"
                         notes = a.get("notes") or ""
                         supplier_id = a.get("supplier_id")
@@ -1952,7 +1969,7 @@ class WmsHandler(BaseHTTPRequestHandler):
                     for pl in prepared_lines:
                         item_id = pl["item_id"]
                         db_bin_id = pl["bin_id"] or None
-                        db_wh_id = pl["warehouse_id"] or default_wh_id or ""
+                        db_wh_id = resolve_valid_warehouse_id(conn, pl["warehouse_id"], default_wh_id)
                         item_label = item_label_map.get(item_id, item_id)
                         conn.execute("""
                             INSERT INTO inbound_receipt_items (id, receipt_id, item_id, bin_id, bin_code, quantity, epcs_json)
@@ -2059,11 +2076,13 @@ class WmsHandler(BaseHTTPRequestHandler):
                         continue
                     item_id = str(line.get("item_id") or "").strip()
                     sku = str(line.get("sku") or "").strip().upper()
-                    if not item_id and sku:
+                    if (not item_id or item_id not in item_label_map) and sku:
                         item_id = item_by_sku.get(sku, "")
-                    if not item_id:
+                    if not item_id or item_id not in item_label_map:
                         continue
                     bin_id = str(line.get("bin_id") or "").strip()
+                    if bin_id and bin_id not in bin_code_map:
+                        bin_id = ""
                     bin_code = str(line.get("bin_code") or "").strip().upper()
                     if not bin_id and bin_code:
                         bin_id = bin_by_code.get(bin_code, "")
@@ -2165,7 +2184,7 @@ class WmsHandler(BaseHTTPRequestHandler):
                     for pl in prepared_lines:
                         item_id = pl["item_id"]
                         db_bin_id = pl["bin_id"] or None
-                        db_wh_id = pl["warehouse_id"] or default_wh_id or ""
+                        db_wh_id = resolve_valid_warehouse_id(conn, pl["warehouse_id"], default_wh_id)
                         item_label = item_label_map.get(item_id, item_id)
                         conn.execute("""
                             INSERT INTO inbound_receipt_items (id, receipt_id, item_id, bin_id, bin_code, quantity, epcs_json)

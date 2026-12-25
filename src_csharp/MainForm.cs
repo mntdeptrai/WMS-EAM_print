@@ -442,6 +442,9 @@ namespace WmsNative
         private List<Dictionary<string, object>> _assetItems = new List<Dictionary<string, object>>();
         private List<Dictionary<string, object>> _posSalesOrders = new List<Dictionary<string, object>>();
         private DateTime _lastReturnRejectNotify = DateTime.MinValue;
+        private int _catalogLoadSeq = 0;
+        private bool _inboundSubmitBusy = false;
+        private readonly Dictionary<string, DateTime> _recentlyCommittedInboundEpcs = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
         private DataGridView gridCatalog;
         private TextBox txtCatalogSearch;

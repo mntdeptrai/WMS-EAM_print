@@ -253,11 +253,15 @@ export function InboundPage({ onNotify }: PageProps) {
     [draftLines, selectedLineKey]
   );
 
+  const recentInboundEpcsRef = useRef<Map<string, number>>(new Map());
   const inboundRfidRef = useRef<(epc: string) => void>(() => {});
   inboundRfidRef.current = (raw: string) => {
-    if (subTab !== 'create' || !activeDraftLine) return;
+    if (submitting || subTab !== 'create' || !activeDraftLine) return;
     const epc = raw.trim().toUpperCase();
     if (!epc) return;
+    const now = Date.now();
+    const recentTs = recentInboundEpcsRef.current.get(epc);
+    if (recentTs && now - recentTs < 8000) return;
     setDraftLines((prev) =>
       prev.map((l) => {
         if (l.key !== activeDraftLine.key) return l;
@@ -340,6 +344,12 @@ export function InboundPage({ onNotify }: PageProps) {
           })),
         })),
       });
+      const committedAt = Date.now();
+      for (const l of draftLines) {
+        for (const e of l.epcs) {
+          recentInboundEpcsRef.current.set(e.epc.trim().toUpperCase(), committedAt);
+        }
+      }
       onNotify('Đã tạo phiếu nhập kho thành công.');
       setCode(makeReceiptCode('PN'));
       setNotes('');

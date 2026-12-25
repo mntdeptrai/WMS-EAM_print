@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.IO;
 using System.Threading;
@@ -164,7 +164,7 @@ namespace WmsNative
                 lblError.ForeColor = Theme.Accent;
                 lblError.Text = "Äang kiá»ƒm tra báº£n quyá»n trá»±c tuyáº¿n...";
 
-                ThreadPool.QueueUserWorkItem((state) =>
+                SafeThread.Run((state) =>
                 {
                     string msg;
                     bool ok = string.IsNullOrEmpty(keyVal)

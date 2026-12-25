@@ -1,6 +1,6 @@
 [package]
 name = "wms-eam-macos"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 
 [lib]
@@ -17,6 +17,7 @@ tauri-plugin-fs = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
 base64 = "0.22"
 serialport = "4"
 print-core = { path = "../../src_rust_core" }

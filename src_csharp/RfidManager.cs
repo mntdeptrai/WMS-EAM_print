@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Ports;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Threading;
@@ -53,6 +54,97 @@ namespace WmsNative
         private readonly object _ioLock = new object();
         private readonly object _connectLock = new object();
         private readonly object _scannerConnectLock = new object();
+        private int _deviceChangeQueued;
+        private bool _usbBusyLogged;
+
+        private const int DIGCF_PRESENT = 0x00000002;
+        private const int DIGCF_DEVICEINTERFACE = 0x00000010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SP_DEVICE_INTERFACE_DATA
+        {
+            public int cbSize;
+            public Guid InterfaceClassGuid;
+            public int Flags;
+            public IntPtr Reserved;
+        }
+
+        [DllImport("hid.dll", SetLastError = true)]
+        private static extern void HidD_GetHidGuid(out Guid hidGuid);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, int flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData, ref Guid interfaceClassGuid, int memberIndex, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr deviceInfoSet, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData, IntPtr deviceInterfaceDetailData, int deviceInterfaceDetailDataSize, out int requiredSize, IntPtr deviceInfoData);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+        public static bool IsUsbHidReaderPresent()
+        {
+            IntPtr hDevInfo = IntPtr.Zero;
+            try
+            {
+                Guid hidGuid;
+                HidD_GetHidGuid(out hidGuid);
+                hDevInfo = SetupDiGetClassDevs(ref hidGuid, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+                if (hDevInfo == IntPtr.Zero || hDevInfo == new IntPtr(-1))
+                {
+                    return false;
+                }
+
+                int index = 0;
+                while (index < 256)
+                {
+                    var ifData = new SP_DEVICE_INTERFACE_DATA();
+                    ifData.cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
+                    if (!SetupDiEnumDeviceInterfaces(hDevInfo, IntPtr.Zero, ref hidGuid, index, ref ifData))
+                    {
+                        break;
+                    }
+
+                    int reqSize = 0;
+                    SetupDiGetDeviceInterfaceDetailW(hDevInfo, ref ifData, IntPtr.Zero, 0, out reqSize, IntPtr.Zero);
+                    if (reqSize > 6 && reqSize <= 4096)
+                    {
+                        IntPtr detailBuf = Marshal.AllocHGlobal(reqSize);
+                        try
+                        {
+                            Marshal.WriteInt32(detailBuf, IntPtr.Size == 8 ? 8 : 6);
+                            int actualReq;
+                            if (SetupDiGetDeviceInterfaceDetailW(hDevInfo, ref ifData, detailBuf, reqSize, out actualReq, IntPtr.Zero))
+                            {
+                                string devPath = Marshal.PtrToStringUni(new IntPtr(detailBuf.ToInt64() + 4)) ?? "";
+                                if (devPath.IndexOf("vid_2047&pid_0301", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(detailBuf);
+                        }
+                    }
+                    index++;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                if (hDevInfo != IntPtr.Zero && hDevInfo != new IntPtr(-1))
+                {
+                    try { SetupDiDestroyDeviceInfoList(hDevInfo); } catch { }
+                }
+            }
+            return false;
+        }
 
         private RfidManager()
         {
@@ -90,7 +182,22 @@ namespace WmsNative
 
         private static string LogFilePath
         {
-            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rfid_scan.log"); }
+            get
+            {
+                try
+                {
+                    string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WMS");
+                    if (!Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
+                    return Path.Combine(dir, "rfid_scan.log");
+                }
+                catch
+                {
+                    return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "rfid_scan.log");
+                }
+            }
         }
 
         public static void LogToFile(string line)
@@ -237,12 +344,23 @@ namespace WmsNative
         public void Stop()
         {
             _isRunning = false;
-            DisconnectReader();
-            DisconnectScanner();
-            if (_supervisorThread != null && _supervisorThread.IsAlive)
+            var stopThread = new Thread(() =>
             {
-                try { _supervisorThread.Join(500); } catch { }
-            }
+                try
+                {
+                    DisconnectReader();
+                    DisconnectScanner();
+                }
+                catch
+                {
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "RfidStopThread"
+            };
+            stopThread.Start();
+            try { stopThread.Join(250); } catch { }
         }
 
         public int GetHardwarePower()
@@ -259,8 +377,10 @@ namespace WmsNative
         [SecurityCritical]
         public bool ApplyConfiguration(int powerDbm, bool beep, string preferredPort, int rssiFilter = 0, string scannerPort = null)
         {
-            Power = Math.Max(5, Math.Min(30, powerDbm));
-            Beep = beep;
+            int newPower = Math.Max(5, Math.Min(30, powerDbm));
+            bool newBeep = beep;
+            Power = newPower;
+            Beep = newBeep;
             RssiFilter = Math.Max(0, Math.Min(100, rssiFilter));
 
             string cleanReaderPort = string.IsNullOrEmpty(preferredPort) ? "AUTO" : preferredPort.Trim().ToUpperInvariant();
@@ -282,32 +402,44 @@ namespace WmsNative
             PreferredPort = cleanReaderPort;
             ScannerPort = cleanScannerPort;
 
-            if (_isConnected)
+            SafeThread.Run(() =>
             {
-                lock (_ioLock)
+                if (_isConnected && !readerPortChanged)
                 {
-                    try
+                    lock (_ioLock)
                     {
-                        UHFNative.UHFSetPower(1, (byte)Power);
-                    }
-                    catch
-                    {
-                    }
-
-                    try
-                    {
-                        UHFNative.UHFSetBeep((byte)(Beep ? 1 : 0));
-                    }
-                    catch
-                    {
+                        if (_isConnected)
+                        {
+                            try { UHFNative.UHFSetPower(1, (byte)newPower); } catch { }
+                            try { UHFNative.UHFSetBeep((byte)(newBeep ? 1 : 0)); } catch { }
+                        }
                     }
                 }
-            }
 
-            if (readerPortChanged || !_isConnected || scannerPortChanged || !_isScannerConnected)
-            {
-                Reconnect(readerPortChanged, scannerPortChanged);
-            }
+                if (readerPortChanged || !_isConnected || scannerPortChanged || !_isScannerConnected)
+                {
+                    if (readerPortChanged)
+                    {
+                        DisconnectReader();
+                    }
+                    if (scannerPortChanged)
+                    {
+                        DisconnectScanner();
+                    }
+                    if (readerPortChanged || scannerPortChanged)
+                    {
+                        Thread.Sleep(250);
+                    }
+                    if (_isRunning && !_isConnected)
+                    {
+                        TryConnectReader();
+                    }
+                    if (_isRunning && !_isScannerConnected)
+                    {
+                        TryConnectScanner();
+                    }
+                }
+            });
 
             return true;
         }
@@ -316,28 +448,49 @@ namespace WmsNative
         {
             new Thread(() =>
             {
-                if (forceReader)
+                try
                 {
-                    DisconnectReader();
+                    if (forceReader)
+                    {
+                        DisconnectReader();
+                    }
+                    if (forceScanner)
+                    {
+                        DisconnectScanner();
+                    }
+                    Thread.Sleep(250);
+                    if (!_isConnected)
+                    {
+                        TryConnectReader();
+                    }
+                    if (!_isScannerConnected)
+                    {
+                        TryConnectScanner();
+                    }
                 }
-                if (forceScanner)
+                catch (Exception ex)
                 {
-                    DisconnectScanner();
-                }
-                Thread.Sleep(200);
-                if (!_isConnected)
-                {
-                    TryConnectReader();
-                }
-                if (!_isScannerConnected)
-                {
-                    TryConnectScanner();
+                    LogToFile("[RFID RECONNECT EX]: " + ex.Message);
                 }
             })
             {
                 IsBackground = true,
                 Name = "RfidReconnectThread"
             }.Start();
+        }
+
+        private void RaiseStatusChanged(bool connected, string message)
+        {
+            var handler = OnStatusChanged;
+            if (handler == null) return;
+            try
+            {
+                handler(connected, message);
+            }
+            catch (Exception ex)
+            {
+                LogToFile("[RFID STATUS CALLBACK EX]: " + ex.Message);
+            }
         }
 
         public void InjectEpc(string epc)
@@ -355,12 +508,29 @@ namespace WmsNative
                     return;
                 }
                 _recentEpcs[clean] = now;
+                if (_recentEpcs.Count > 2048)
+                {
+                    var expired = new List<string>();
+                    foreach (var kv in _recentEpcs)
+                    {
+                        if ((now - kv.Value).TotalSeconds > 5) expired.Add(kv.Key);
+                    }
+                    for (int i = 0; i < expired.Count; i++) _recentEpcs.Remove(expired[i]);
+                }
             }
 
             LogToFile("[RFID READER TAG]: " + clean);
-            if (OnTagScanned != null)
+            var handler = OnTagScanned;
+            if (handler != null)
             {
-                OnTagScanned(clean);
+                try
+                {
+                    handler(clean);
+                }
+                catch (Exception ex)
+                {
+                    LogToFile("[RFID TAG CALLBACK EX]: " + ex.Message);
+                }
             }
         }
 
@@ -368,23 +538,44 @@ namespace WmsNative
         [SecurityCritical]
         public void NotifyDeviceChanged()
         {
+            if (Interlocked.CompareExchange(ref _deviceChangeQueued, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem((s) =>
             {
-                if (_isConnected && !_isUsb)
+                try
                 {
-                    CheckReaderComPortExists();
+                    Thread.Sleep(400);
+                    if (!_isRunning) return;
+                    if (_isConnected)
+                    {
+                        if (_isUsb)
+                        {
+                            CheckUsbReaderAlive();
+                        }
+                        else
+                        {
+                            CheckReaderComPortExists();
+                        }
+                    }
+                    if (_isScannerConnected)
+                    {
+                        CheckScannerComPortExists();
+                    }
+                    if (!_isConnected)
+                    {
+                        TryConnectReader();
+                    }
+                    if (!_isScannerConnected)
+                    {
+                        TryConnectScanner();
+                    }
                 }
-                if (_isScannerConnected)
+                catch (Exception ex)
                 {
-                    CheckScannerComPortExists();
+                    LogToFile("[RFID DEVICE CHANGE EX]: " + ex.Message);
                 }
-                if (!_isConnected)
+                finally
                 {
-                    TryConnectReader();
-                }
-                if (!_isScannerConnected)
-                {
-                    TryConnectScanner();
+                    Interlocked.Exchange(ref _deviceChangeQueued, 0);
                 }
             });
         }
@@ -413,6 +604,39 @@ namespace WmsNative
             if (!portExists)
             {
                 DisconnectReader();
+            }
+        }
+
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
+        private void CheckUsbReaderAlive()
+        {
+            if (!_isConnected || !_isUsb) return;
+            bool alive = false;
+            lock (_ioLock)
+            {
+                if (!_isConnected || !_isUsb) return;
+                try
+                {
+                    UHFNative.UHFStopGet();
+                    byte[] ver = new byte[256];
+                    int vr = UHFNative.UHFGetHardwareVersion(ver);
+                    if (vr == 0 && ver[0] != 0)
+                    {
+                        alive = true;
+                        UHFNative.UHFInventory();
+                    }
+                }
+                catch
+                {
+                    alive = false;
+                }
+            }
+            if (!alive)
+            {
+                LogToFile("[RFID READER USB]: Phát hiện mất kết nối USB, tự động kết nối lại...");
+                DisconnectReader();
+                Thread.Sleep(250);
             }
         }
 
@@ -465,51 +689,45 @@ namespace WmsNative
                     _activeConnectionName = "";
                 }
 
-                if (_readThread != null && _readThread.IsAlive)
+                if (_readThread != null && _readThread.IsAlive && Thread.CurrentThread != _readThread)
                 {
-                    try { _readThread.Join(150); } catch { }
+                    try { _readThread.Join(1000); } catch { }
                 }
+                _readThread = null;
 
-                var closeThread = new Thread(() =>
+                lock (_ioLock)
                 {
-                    lock (_ioLock)
+                    try
                     {
-                        try
-                        {
-                            UHFNative.UHFStopGet();
-                        }
-                        catch
-                        {
-                        }
+                        UHFNative.UHFStopGet();
+                    }
+                    catch
+                    {
+                    }
 
-                        try
+                    Thread.Sleep(80);
+
+                    try
+                    {
+                        if (wasUsb)
                         {
-                            if (wasUsb)
-                            {
-                                UHFNative.UsbClose();
-                            }
-                            else
-                            {
-                                UHFNative.ClosePort();
-                            }
+                            UHFNative.UsbClose();
                         }
-                        catch
+                        else
                         {
+                            UHFNative.ClosePort();
                         }
                     }
-                })
-                {
-                    IsBackground = true
-                };
-                closeThread.Start();
-                try { closeThread.Join(600); } catch { }
+                    catch
+                    {
+                    }
+
+                    Thread.Sleep(100);
+                }
 
                 LogToFile(string.Format("[RFID READER DISCONNECT]: Đã ngắt kết nối bàn đọc {0}", oldConn));
 
-                if (OnStatusChanged != null)
-                {
-                    OnStatusChanged(false, "Mất kết nối bàn đọc RFID");
-                }
+                RaiseStatusChanged(false, "Mất kết nối bàn đọc RFID");
             }
         }
 
@@ -530,10 +748,7 @@ namespace WmsNative
 
                 LogToFile(string.Format("[RFID SCANNER DISCONNECT]: Đã ngắt kết nối máy cầm tay {0}", oldConn));
 
-                if (OnStatusChanged != null)
-                {
-                    OnStatusChanged(false, "Mất kết nối máy cầm tay");
-                }
+                RaiseStatusChanged(false, "Mất kết nối máy cầm tay");
             }
         }
 
@@ -541,29 +756,112 @@ namespace WmsNative
         {
             while (_isRunning)
             {
-                if (_isConnected)
+                try
                 {
-                    if (!_isUsb)
+                    if (_isConnected)
                     {
-                        CheckReaderComPortExists();
+                        if (_isUsb)
+                        {
+                            if (!IsUsbHidReaderPresent())
+                            {
+                                LogToFile("[RFID READER USB]: Thiết bị USB (2047:0301) đã rút hoặc mất nguồn.");
+                                DisconnectReader();
+                            }
+                        }
+                        else
+                        {
+                            CheckReaderComPortExists();
+                        }
+                    }
+                    else
+                    {
+                        TryConnectReader();
+                    }
+
+                    if (_isScannerConnected)
+                    {
+                        CheckScannerComPortExists();
+                    }
+                    else
+                    {
+                        TryConnectScanner();
                     }
                 }
-                else
+                catch (Exception ex)
                 {
-                    TryConnectReader();
-                }
-
-                if (_isScannerConnected)
-                {
-                    CheckScannerComPortExists();
-                }
-                else
-                {
-                    TryConnectScanner();
+                    LogToFile("[RFID SUPERVISOR EX]: " + ex.Message);
                 }
 
                 Thread.Sleep(2000);
             }
+        }
+
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
+        private static bool VerifyReaderHandshakeLocked()
+        {
+            try { UHFNative.UHFStopGet(); } catch { }
+            Thread.Sleep(60);
+
+            byte[] drainBuf = new byte[1024];
+            for (int d = 0; d < 12; d++)
+            {
+                int dLen = 0;
+                int dr = -1;
+                try { dr = UHFNative.UHF_GetReceived_EX(ref dLen, drainBuf); } catch { break; }
+                if (dr != 0 || dLen <= 0) break;
+            }
+
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                byte[] ver = new byte[256];
+                int vr = UHFNative.UHFGetHardwareVersion(ver);
+                if (vr == 0 && ver[0] != 0)
+                {
+                    return true;
+                }
+                if (attempt < 2)
+                {
+                    try { UHFNative.UHFStopGet(); } catch { }
+                    Thread.Sleep(60);
+                }
+            }
+            return false;
+        }
+
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
+        private bool TryOpenComReader(int portNum)
+        {
+            int[] bauds = new[] { 0, 115200, 57600 };
+            for (int i = 0; i < bauds.Length; i++)
+            {
+                int res = -1;
+                lock (_ioLock)
+                {
+                    try
+                    {
+                        res = bauds[i] == 0
+                            ? UHFNative.ComOpen(portNum)
+                            : UHFNative.ComOpenWithBaud(portNum, bauds[i]);
+                        if (res == 0)
+                        {
+                            if (VerifyReaderHandshakeLocked())
+                            {
+                                return true;
+                            }
+                            UHFNative.ClosePort();
+                            Thread.Sleep(50);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogToFile(string.Format("[RFID READER COM{0} BAUD {1} EX]: {2}", portNum, bauds[i], ex.Message));
+                        try { UHFNative.ClosePort(); } catch { }
+                    }
+                }
+            }
+            return false;
         }
 
         [HandleProcessCorruptedStateExceptions]
@@ -579,44 +877,54 @@ namespace WmsNative
 
                 if (target == "USB" || target == "AUTO")
                 {
-                    try
+                    bool usbPresent = IsUsbHidReaderPresent();
+                    if (usbPresent || target == "USB")
                     {
-                        int resUsb = -1;
-                        lock (_ioLock)
+                        try
                         {
-                            resUsb = UHFNative.UsbOpen();
-                            if (resUsb == 0)
+                            int resUsb = -1;
+                            lock (_ioLock)
                             {
-                                byte[] ver = new byte[256];
-                                int vr = UHFNative.UHFGetHardwareVersion(ver);
-                                if (vr != 0 || ver[0] == 0)
+                                resUsb = UHFNative.UsbOpen();
+                                if (resUsb == 0)
                                 {
-                                    UHFNative.UsbClose();
-                                    resUsb = -1;
+                                    if (!VerifyReaderHandshakeLocked())
+                                    {
+                                        UHFNative.UsbClose();
+                                        Thread.Sleep(80);
+                                        resUsb = -2;
+                                    }
                                 }
                             }
-                        }
 
-                        if (resUsb == 0)
+                            if (resUsb == 0)
+                            {
+                                _usbBusyLogged = false;
+                                lock (_lock)
+                                {
+                                    _isConnected = true;
+                                    _isUsb = true;
+                                    _activeConnectionName = "USB";
+                                }
+                                LogToFile("[RFID READER]: Kết nối thành công bàn đọc qua cổng USB!");
+                                RaiseStatusChanged(true, "Đã kết nối bàn đọc RFID (USB)");
+                                StartReading();
+                                return;
+                            }
+                            else if (usbPresent && !_usbBusyLogged)
+                            {
+                                _usbBusyLogged = true;
+                                LogToFile("[RFID READER USB BUSY]: Phát hiện bàn đọc USB (2047:0301) nhưng mở thất bại (code=" + resUsb + "). Kiểm tra phần mềm UHF khác đang mở hoặc rút cắm lại cáp USB.");
+                            }
+                        }
+                        catch (Exception ex)
                         {
-                            lock (_lock)
-                            {
-                                _isConnected = true;
-                                _isUsb = true;
-                                _activeConnectionName = "USB";
-                            }
-                            LogToFile("[RFID READER]: Kết nối thành công bàn đọc qua cổng USB!");
-                            if (OnStatusChanged != null)
-                            {
-                                OnStatusChanged(true, "Đã kết nối bàn đọc RFID (USB)");
-                            }
-                            StartReading();
-                            return;
+                            LogToFile("[RFID READER USB ERR]: " + ex.Message);
                         }
                     }
-                    catch (Exception ex)
+                    else
                     {
-                        LogToFile("[RFID READER USB ERR]: " + ex.Message);
+                        _usbBusyLogged = false;
                     }
 
                     if (target == "USB") return;
@@ -626,7 +934,14 @@ namespace WmsNative
                 {
                     if (_isScannerConnected && string.Equals(_activeScannerName, target, StringComparison.OrdinalIgnoreCase))
                     {
-                        return;
+                        if (string.Equals((ScannerPort ?? "AUTO").Trim(), "AUTO", StringComparison.OrdinalIgnoreCase))
+                        {
+                            DisconnectScanner();
+                        }
+                        else
+                        {
+                            return;
+                        }
                     }
 
                     int pNum;
@@ -634,23 +949,7 @@ namespace WmsNative
                     {
                         try
                         {
-                            int res = -1;
-                            lock (_ioLock)
-                            {
-                                res = UHFNative.ComOpen(pNum);
-                                if (res == 0)
-                                {
-                                    byte[] ver = new byte[256];
-                                    int vr = UHFNative.UHFGetHardwareVersion(ver);
-                                    if (vr != 0 || ver[0] == 0)
-                                    {
-                                        UHFNative.ClosePort();
-                                        res = -1;
-                                    }
-                                }
-                            }
-
-                            if (res == 0)
+                            if (TryOpenComReader(pNum))
                             {
                                 lock (_lock)
                                 {
@@ -660,10 +959,7 @@ namespace WmsNative
                                     _activeConnectionName = target;
                                 }
                                 LogToFile(string.Format("[RFID READER]: Kết nối thành công bàn đọc qua {0}!", target));
-                                if (OnStatusChanged != null)
-                                {
-                                    OnStatusChanged(true, string.Format("Đã kết nối bàn đọc RFID ({0})", target));
-                                }
+                                RaiseStatusChanged(true, string.Format("Đã kết nối bàn đọc RFID ({0})", target));
                                 StartReading();
                                 return;
                             }
@@ -681,44 +977,44 @@ namespace WmsNative
                     try
                     {
                         var excluded = GetBluetoothAndSystemComPorts();
-                        var vcpSet = new HashSet<string>(GetUsbVirtualComPorts(), StringComparer.OrdinalIgnoreCase);
+                        var candidates = new List<string>();
+                        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                        var vcpPorts = GetUsbVirtualComPorts();
+                        for (int i = 0; i < vcpPorts.Count; i++)
+                        {
+                            if (!excluded.Contains(vcpPorts[i]) && seen.Add(vcpPorts[i]))
+                            {
+                                candidates.Add(vcpPorts[i]);
+                            }
+                        }
+
                         string[] ports = SerialPort.GetPortNames();
                         Array.Sort(ports);
                         for (int i = ports.Length - 1; i >= 0; i--)
                         {
-                            string portName = ports[i];
-                            if (excluded.Contains(portName) || vcpSet.Contains(portName))
+                            string p = (ports[i] ?? "").Trim().ToUpperInvariant();
+                            if (!string.IsNullOrEmpty(p) && !excluded.Contains(p) && seen.Add(p))
                             {
-                                continue;
+                                candidates.Add(p);
                             }
+                        }
+
+                        for (int i = 0; i < candidates.Count; i++)
+                        {
+                            string portName = candidates[i];
                             if (_isScannerConnected && string.Equals(_activeScannerName, portName, StringComparison.OrdinalIgnoreCase))
                             {
                                 continue;
                             }
 
                             int portNum = 0;
-                            if (!int.TryParse(portName.Substring(3), out portNum))
+                            if (!portName.StartsWith("COM", StringComparison.OrdinalIgnoreCase) || !int.TryParse(portName.Substring(3), out portNum))
                             {
                                 continue;
                             }
 
-                            int resCom = -1;
-                            lock (_ioLock)
-                            {
-                                resCom = UHFNative.ComOpen(portNum);
-                                if (resCom == 0)
-                                {
-                                    byte[] ver = new byte[256];
-                                    int vr = UHFNative.UHFGetHardwareVersion(ver);
-                                    if (vr != 0 || ver[0] == 0)
-                                    {
-                                        UHFNative.ClosePort();
-                                        resCom = -1;
-                                    }
-                                }
-                            }
-
-                            if (resCom == 0)
+                            if (TryOpenComReader(portNum))
                             {
                                 lock (_lock)
                                 {
@@ -728,17 +1024,15 @@ namespace WmsNative
                                     _activeConnectionName = portName;
                                 }
                                 LogToFile(string.Format("[RFID READER]: Kết nối thành công bàn đọc qua {0}!", portName));
-                                if (OnStatusChanged != null)
-                                {
-                                    OnStatusChanged(true, string.Format("Đã kết nối bàn đọc RFID ({0})", portName));
-                                }
+                                RaiseStatusChanged(true, string.Format("Đã kết nối bàn đọc RFID ({0})", portName));
                                 StartReading();
                                 return;
                             }
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        LogToFile("[RFID READER AUTO ERR]: " + ex.Message);
                     }
                 }
             }
@@ -866,10 +1160,7 @@ namespace WmsNative
             }
 
             LogToFile(string.Format("[RFID SCANNER]: Kết nối thành công máy cầm tay qua {0}!", portName));
-            if (OnStatusChanged != null)
-            {
-                OnStatusChanged(true, string.Format("Đã kết nối máy cầm tay ({0})", portName));
-            }
+            RaiseStatusChanged(true, string.Format("Đã kết nối máy cầm tay ({0})", portName));
 
             _asciiReadThread = new Thread(() => AsciiReadLoop(port))
             {
@@ -1062,17 +1353,78 @@ namespace WmsNative
         [SecurityCritical]
         private void ReadLoop()
         {
-            byte[] bufData = new byte[1024];
+            byte[] bufData = new byte[4096];
             while (_isRunning && _isConnected)
             {
-                int uLen = 0;
-                int res = -1;
                 try
                 {
+                    int uLen = 0;
+                    int res = -1;
                     lock (_ioLock)
                     {
                         if (!_isConnected) break;
                         res = UHFNative.UHF_GetReceived_EX(ref uLen, bufData);
+                    }
+
+                    if (res == 0)
+                    {
+                        if (uLen > 0 && uLen <= bufData.Length)
+                        {
+                            int uiiLen = bufData[0];
+                            if (uiiLen >= 2 && uLen >= uiiLen)
+                            {
+                                int tagRssi = 0;
+                                int tidLen = (uLen > uiiLen + 1) ? bufData[uiiLen + 1] : 0;
+                                int rssiIdx = 1 + uiiLen + 1 + tidLen;
+                                if (rssiIdx >= 0 && uLen >= rssiIdx + 2 && rssiIdx + 1 < bufData.Length)
+                                {
+                                    int raw16 = (bufData[rssiIdx] << 8) | bufData[rssiIdx + 1];
+                                    int rssiTemp = raw16 - 65535;
+                                    tagRssi = (int)Math.Round((float)rssiTemp / 10.0f);
+                                }
+                                else if (uLen > uiiLen + 1 && uiiLen + 1 < bufData.Length)
+                                {
+                                    int raw = (sbyte)bufData[uiiLen + 1];
+                                    tagRssi = (raw > 0 && raw < 120) ? -raw : raw;
+                                }
+                                else if (uLen > uiiLen && uLen - 1 < bufData.Length)
+                                {
+                                    int raw = (sbyte)bufData[uLen - 1];
+                                    tagRssi = (raw > 0 && raw < 120) ? -raw : raw;
+                                }
+
+                                if (RssiFilter > 0)
+                                {
+                                    if (tagRssi < 0 && tagRssi < -RssiFilter)
+                                    {
+                                        continue;
+                                    }
+                                    else if (tagRssi > 0 && tagRssi <= 100 && tagRssi < RssiFilter)
+                                    {
+                                        continue;
+                                    }
+                                }
+
+                                string hex = BitConverter.ToString(bufData, 0, uLen).Replace("-", "");
+                                int epcHexLen = uiiLen * 2 - 4;
+                                if (epcHexLen > 0 && hex.Length >= 6 + epcHexLen)
+                                {
+                                    string epc = hex.Substring(6, epcHexLen).Trim().ToUpperInvariant();
+                                    if (epc.Length >= 4)
+                                    {
+                                        InjectEpc(epc);
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            Thread.Sleep(5);
+                        }
+                    }
+                    else
+                    {
+                        Thread.Sleep(20);
                     }
                 }
                 catch (Exception ex)
@@ -1080,67 +1432,6 @@ namespace WmsNative
                     LogToFile("[RFID READER READ EXCEPTION]: " + ex.Message);
                     DisconnectReader();
                     break;
-                }
-
-                if (res == 0)
-                {
-                    if (uLen > 0)
-                    {
-                        int uiiLen = bufData[0];
-                        if (uiiLen >= 2 && uLen >= uiiLen)
-                        {
-                            int tagRssi = 0;
-                            int tidLen = (uLen > uiiLen + 1) ? bufData[uiiLen + 1] : 0;
-                            int rssiIdx = 1 + uiiLen + 1 + tidLen;
-                            if (uLen >= rssiIdx + 2)
-                            {
-                                int raw16 = (bufData[rssiIdx] << 8) | bufData[rssiIdx + 1];
-                                int rssiTemp = raw16 - 65535;
-                                tagRssi = (int)Math.Round((float)rssiTemp / 10.0f);
-                            }
-                            else if (uLen > uiiLen + 1)
-                            {
-                                int raw = (sbyte)bufData[uiiLen + 1];
-                                tagRssi = (raw > 0 && raw < 120) ? -raw : raw;
-                            }
-                            else if (uLen > uiiLen)
-                            {
-                                int raw = (sbyte)bufData[uLen - 1];
-                                tagRssi = (raw > 0 && raw < 120) ? -raw : raw;
-                            }
-
-                            if (RssiFilter > 0)
-                            {
-                                if (tagRssi < 0 && tagRssi < -RssiFilter)
-                                {
-                                    continue;
-                                }
-                                else if (tagRssi > 0 && tagRssi <= 100 && tagRssi < RssiFilter)
-                                {
-                                    continue;
-                                }
-                            }
-
-                            string hex = BitConverter.ToString(bufData, 0, uLen).Replace("-", "");
-                            int epcHexLen = uiiLen * 2 - 4;
-                            if (epcHexLen > 0 && hex.Length >= 6 + epcHexLen)
-                            {
-                                string epc = hex.Substring(6, epcHexLen).Trim().ToUpperInvariant();
-                                if (epc.Length >= 4)
-                                {
-                                    InjectEpc(epc);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        Thread.Sleep(5);
-                    }
-                }
-                else
-                {
-                    Thread.Sleep(20);
                 }
             }
         }

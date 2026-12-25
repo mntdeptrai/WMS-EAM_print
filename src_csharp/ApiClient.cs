@@ -59,7 +59,10 @@ namespace WmsNative
         }
 
         private string _baseUrl = GetDefaultLanBaseUrl();
-        private readonly JavaScriptSerializer _serializer = new JavaScriptSerializer();
+        private JavaScriptSerializer _serializer
+        {
+            get { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        }
 
         public static string GetLocalLanIp()
         {
@@ -196,13 +199,14 @@ namespace WmsNative
 
         private string Request(string method, string endpoint, object body, int timeoutMs)
         {
-            string bodyJson = (body != null && (method == "POST" || method == "PUT")) ? _serializer.Serialize(body) : "";
-            if (IsLocalEndpoint())
-            {
-                return LocalDatabase.HandleApiRequest(method, endpoint, bodyJson);
-            }
             try
             {
+                string bodyJson = (body != null && (method == "POST" || method == "PUT")) ? _serializer.Serialize(body) : "";
+                if (IsLocalEndpoint())
+                {
+                    return LocalDatabase.HandleApiRequest(method, endpoint, bodyJson);
+                }
+
                 var url = _baseUrl + endpoint;
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = method;
@@ -228,8 +232,9 @@ namespace WmsNative
                     return reader.ReadToEnd();
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                RfidManager.LogToFile("[API REQ EX] " + method + " " + endpoint + ": " + ex.Message);
                 return null;
             }
         }

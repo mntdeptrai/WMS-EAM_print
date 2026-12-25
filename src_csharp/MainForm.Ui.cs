@@ -1857,7 +1857,7 @@ namespace WmsNative
             Label error;
             var footer = DialogFooter(out error, btnClose);
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var list = ApiClient.Instance.GetSalesReturns();
                 if (form.IsDisposed) return;
@@ -2201,7 +2201,7 @@ namespace WmsNative
             btnConfirm.Click += (s, e) =>
             {
                 btnConfirm.Enabled = false;
-                ThreadPool.QueueUserWorkItem((state) =>
+                SafeThread.Run((state) =>
                 {
                     int savedCount;
                     string errMsg;

@@ -1,6 +1,11 @@
+mod license;
 mod rfid_serial;
 
 use base64::Engine;
+use license::{
+    license_activate, license_activate_by_machine, license_deactivate, license_get_state,
+    license_reverify, license_validate_startup, license_wait_activation, LicenseState, MachineInfo,
+};
 use rfid_serial::{RfidSerialState, RfidStatus, SerialPortInfo};
 use serde::{Deserialize, Serialize};
 use print_core::labels::{
@@ -584,9 +589,17 @@ fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn is_protected_store_name(safe: &str) -> bool {
+    let lower = safe.to_lowercase();
+    lower.contains("app_license") || lower.contains("wms_license_state")
+}
+
 #[tauri::command]
 fn read_store_file(app: tauri::AppHandle, filename: String) -> Result<Option<String>, String> {
     let safe = filename.replace(['/', '\\', '.'], "_");
+    if is_protected_store_name(&safe) {
+        return Err("Access denied".to_string());
+    }
     let path = data_dir(&app)?.join(format!("{safe}.json"));
     if !path.exists() {
         return Ok(None);
@@ -598,6 +611,9 @@ fn read_store_file(app: tauri::AppHandle, filename: String) -> Result<Option<Str
 #[tauri::command]
 fn write_store_file(app: tauri::AppHandle, filename: String, content: String) -> Result<(), String> {
     let safe = filename.replace(['/', '\\', '.'], "_");
+    if is_protected_store_name(&safe) {
+        return Err("Access denied".to_string());
+    }
     let path = data_dir(&app)?.join(format!("{safe}.json"));
     fs::write(path, content).map_err(|e| e.to_string())
 }
@@ -657,56 +673,9 @@ fn resolve_template_text(template: String, record: HashMap<String, String>, inde
     out
 }
 
-#[derive(Serialize)]
-struct MachineInfo {
-    hardware_uuid: String,
-    machine_name: String,
-    os_info: String,
-    cpu_count: usize,
-}
-
 #[tauri::command]
 fn get_machine_info() -> MachineInfo {
-    let mut hardware_uuid = String::new();
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(out) = Command::new("ioreg")
-            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if line.contains("IOPlatformUUID") {
-                    if let Some(eq) = line.split('=').nth(1) {
-                        let cleaned = eq.trim().trim_matches('"').trim().to_uppercase();
-                        if !cleaned.is_empty() {
-                            hardware_uuid = cleaned;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let machine_name = Command::new("hostname")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "MAC-DESKTOP".to_string());
-    if hardware_uuid.is_empty() {
-        hardware_uuid = machine_name.to_uppercase();
-    }
-    let os_info = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
-    let cpu_count = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    MachineInfo {
-        hardware_uuid,
-        machine_name,
-        os_info,
-        cpu_count,
-    }
+    license::collect_machine_info()
 }
 
 #[tauri::command]
@@ -739,6 +708,7 @@ fn rfid_stop(app: tauri::AppHandle, state: tauri::State<'_, RfidSerialState>) ->
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(LicenseState::default())
         .manage(RfidSerialState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -758,6 +728,13 @@ pub fn run() {
             write_store_file,
             resolve_template_text,
             get_machine_info,
+            license_get_state,
+            license_activate,
+            license_activate_by_machine,
+            license_wait_activation,
+            license_reverify,
+            license_validate_startup,
+            license_deactivate,
             rfid_list_ports,
             rfid_get_status,
             rfid_apply_config,

@@ -36,6 +36,12 @@ namespace WmsNative
         private static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr cb, IntPtr arg, out IntPtr errMsg);
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        private static extern void sqlite3_free(IntPtr ptr);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        private static extern IntPtr sqlite3_errmsg(IntPtr db);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
         private static extern int sqlite3_prepare_v2(IntPtr db, byte[] zSql, int nByte, out IntPtr ppStmt, out IntPtr pzTail);
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
@@ -52,6 +58,9 @@ namespace WmsNative
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
         private static extern int sqlite3_bind_int(IntPtr pStmt, int idx, int val);
+
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
+        private static extern int sqlite3_bind_int64(IntPtr pStmt, int idx, long val);
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.StdCall)]
         private static extern int sqlite3_bind_null(IntPtr pStmt, int idx);
@@ -78,6 +87,8 @@ namespace WmsNative
         private static extern int sqlite3_column_bytes(IntPtr pStmt, int iCol);
 
         private static readonly object _dbLock = new object();
+        private static readonly object _pathLock = new object();
+        private static string _resolvedDbFilePath;
         private static bool _initialized;
         private static TcpListener _httpListener;
         private static volatile bool _serverRunning;
@@ -87,7 +98,58 @@ namespace WmsNative
         {
             get
             {
-                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wms.db");
+                if (!string.IsNullOrEmpty(_resolvedDbFilePath))
+                {
+                    return _resolvedDbFilePath;
+                }
+                lock (_pathLock)
+                {
+                    if (!string.IsNullOrEmpty(_resolvedDbFilePath))
+                    {
+                        return _resolvedDbFilePath;
+                    }
+                    string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                    string baseDb = Path.Combine(baseDir, "wms.db");
+                    bool canWriteBase = false;
+                    try
+                    {
+                        string probe = Path.Combine(baseDir, ".db_write_" + Guid.NewGuid().ToString("N"));
+                        File.WriteAllText(probe, "1");
+                        File.Delete(probe);
+                        canWriteBase = true;
+                    }
+                    catch
+                    {
+                        canWriteBase = false;
+                    }
+
+                    if (canWriteBase)
+                    {
+                        _resolvedDbFilePath = baseDb;
+                        return _resolvedDbFilePath;
+                    }
+
+                    try
+                    {
+                        string appDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WMS");
+                        if (!Directory.Exists(appDir))
+                        {
+                            Directory.CreateDirectory(appDir);
+                        }
+                        string fallbackDb = Path.Combine(appDir, "wms.db");
+                        if (!File.Exists(fallbackDb) && File.Exists(baseDb))
+                        {
+                            try { File.Copy(baseDb, fallbackDb, false); } catch { }
+                        }
+                        _resolvedDbFilePath = fallbackDb;
+                        return _resolvedDbFilePath;
+                    }
+                    catch
+                    {
+                        _resolvedDbFilePath = baseDb;
+                        return _resolvedDbFilePath;
+                    }
+                }
             }
         }
 
@@ -115,21 +177,40 @@ namespace WmsNative
             return Encoding.UTF8.GetString(buf);
         }
 
-        private static bool _walEnsured;
+        private static int _walEnsuredFlag;
 
         private static IntPtr OpenConnection()
         {
-            IntPtr db;
-            int rc = sqlite3_open(ToUtf8Null(DbFilePath), out db);
+            string targetPath = DbFilePath;
+            IntPtr db = IntPtr.Zero;
+            int rc = -1;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                rc = sqlite3_open(ToUtf8Null(targetPath), out db);
+                if (rc == SQLITE_OK && db != IntPtr.Zero)
+                {
+                    break;
+                }
+                if (db != IntPtr.Zero)
+                {
+                    try { sqlite3_close(db); } catch { }
+                    db = IntPtr.Zero;
+                }
+                if (attempt < 2)
+                {
+                    Thread.Sleep(40);
+                }
+            }
+
             if (rc != SQLITE_OK || db == IntPtr.Zero)
             {
-                throw new InvalidOperationException("Cannot open SQLite database.");
+                throw new InvalidOperationException("Cannot open SQLite database (" + targetPath + ", rc=" + rc + ").");
             }
+
             sqlite3_busy_timeout(db, 5000);
-            if (!_walEnsured)
+            if (Interlocked.CompareExchange(ref _walEnsuredFlag, 1, 0) == 0)
             {
                 ExecNonQueryInternal(db, "PRAGMA journal_mode = WAL;");
-                _walEnsured = true;
             }
             ExecNonQueryInternal(db, "PRAGMA synchronous = NORMAL;");
             ExecNonQueryInternal(db, "PRAGMA temp_store = MEMORY;");
@@ -139,8 +220,18 @@ namespace WmsNative
 
         private static void ExecNonQueryInternal(IntPtr db, string sql)
         {
-            IntPtr err;
-            sqlite3_exec(db, ToUtf8Null(sql), IntPtr.Zero, IntPtr.Zero, out err);
+            IntPtr err = IntPtr.Zero;
+            try
+            {
+                sqlite3_exec(db, ToUtf8Null(sql), IntPtr.Zero, IntPtr.Zero, out err);
+            }
+            finally
+            {
+                if (err != IntPtr.Zero)
+                {
+                    try { sqlite3_free(err); } catch { }
+                }
+            }
         }
 
         private static void BindParam(IntPtr stmt, int index, object val)
@@ -155,7 +246,7 @@ namespace WmsNative
             }
             else if (val is long)
             {
-                sqlite3_bind_int(stmt, index, (int)(long)val);
+                sqlite3_bind_int64(stmt, index, (long)val);
             }
             else if (val is double)
             {
@@ -4241,7 +4332,7 @@ namespace WmsNative
                 try
                 {
                     var client = _httpListener.AcceptTcpClient();
-                    ThreadPool.QueueUserWorkItem(HandleTcpClient, client);
+                    SafeThread.Run(HandleTcpClient, client);
                 }
                 catch
                 {
@@ -4345,7 +4436,7 @@ namespace WmsNative
                         var handler = ExternalDataChanged;
                         if (handler != null)
                         {
-                            ThreadPool.QueueUserWorkItem(_ =>
+                            SafeThread.Run(_ =>
                             {
                                 try { handler(); } catch { }
                             });

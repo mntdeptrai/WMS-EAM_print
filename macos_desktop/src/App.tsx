@@ -15,7 +15,7 @@ import { PosPage } from './pages/PosPage';
 import { PrintPage } from './pages/PrintPage';
 import { InboundPage, OutboundPage, StocktakePage } from './pages/WarehousePages';
 import { loadAppConfig } from './services/api';
-import { validateLicenseOnStartup } from './services/license';
+import { reverifyOnline, validateLicenseOnStartup } from './services/license';
 import { applyRfidConfig, stopRfid } from './services/rfid';
 import { checkMacosUpdate, type AppUpdateInfo } from './services/updater';
 import type { AccountInfo, NavTab } from './types';
@@ -59,6 +59,23 @@ export function App() {
       alive = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (licenseState !== 'valid') return;
+    const timer = window.setInterval(() => {
+      void reverifyOnline().then((res) => {
+        if (!res.ok && res.revoked) {
+          setAccount(null);
+          setActiveTab('pos');
+          setLicenseReason(res.message);
+          setLicenseState('invalid');
+        }
+      });
+    }, 15 * 60 * 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [licenseState]);
 
   useEffect(() => {
     if (!account) return;

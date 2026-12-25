@@ -42,7 +42,10 @@ namespace WmsNative
         }
 
         private readonly bool _isSingleton;
-        private readonly JavaScriptSerializer _serializer = new JavaScriptSerializer { MaxJsonLength = 33554432 };
+        private JavaScriptSerializer _serializer
+        {
+            get { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        }
         private readonly object _stateLock = new object();
         private readonly object _syncLock = new object();
         private readonly Dictionary<string, SapoVariantRef> _skuVariantMap = new Dictionary<string, SapoVariantRef>(StringComparer.OrdinalIgnoreCase);
@@ -261,7 +264,7 @@ namespace WmsNative
             if (!forceImmediate && (DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds < 60) return;
 
             _backgroundSyncing = true;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -938,7 +941,7 @@ namespace WmsNative
             string n = string.IsNullOrEmpty((name ?? "").Trim()) ? s : name.Trim();
             string u = string.IsNullOrEmpty((unit ?? "").Trim()) ? "Cái" : unit.Trim();
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -1003,7 +1006,7 @@ namespace WmsNative
             string a = (address ?? "").Trim();
             string nt = (notes ?? "").Trim();
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -1469,7 +1472,7 @@ namespace WmsNative
             string code = (receiptCode ?? "").Trim();
             string noteText = (notes ?? "").Trim();
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {

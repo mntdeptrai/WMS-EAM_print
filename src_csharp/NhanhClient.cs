@@ -35,7 +35,10 @@ namespace WmsNative
         }
 
         private readonly bool _isSingleton;
-        private readonly JavaScriptSerializer _serializer = new JavaScriptSerializer { MaxJsonLength = 33554432 };
+        private JavaScriptSerializer _serializer
+        {
+            get { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        }
         private readonly object _stateLock = new object();
         private readonly object _syncLock = new object();
         private readonly Dictionary<string, long> _skuToNhanhId = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -255,7 +258,7 @@ namespace WmsNative
             if (!forceImmediate && (DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds < 60) return;
 
             _backgroundSyncing = true;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -935,7 +938,7 @@ namespace WmsNative
         {
             if (!IsConfigured || string.IsNullOrEmpty((sku ?? "").Trim()) || string.IsNullOrEmpty((name ?? "").Trim())) return;
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -970,7 +973,7 @@ namespace WmsNative
                 return;
             }
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {

@@ -149,7 +149,10 @@ namespace WmsNative
 
     public static class LabelTemplateStore
     {
-        private static readonly JavaScriptSerializer Serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+        private static JavaScriptSerializer Serializer
+        {
+            get { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        }
 
         public static string TemplatesDirectory
         {

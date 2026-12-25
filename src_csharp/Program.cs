@@ -5,8 +5,10 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -44,6 +46,49 @@ namespace WmsNative
         void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, int dwReserved);
         void Resolve(IntPtr hwnd, int fFlags);
         void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    public static class SafeThread
+    {
+        public static bool Run(WaitCallback work, object state = null)
+        {
+            if (work == null) return false;
+            return ThreadPool.QueueUserWorkItem((s) => ExecuteWaitCallback(work, s), state);
+        }
+
+        public static bool Run(Action work)
+        {
+            if (work == null) return false;
+            return ThreadPool.QueueUserWorkItem((s) => ExecuteAction(work));
+        }
+
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
+        private static void ExecuteWaitCallback(WaitCallback work, object state)
+        {
+            try
+            {
+                work(state);
+            }
+            catch (Exception ex)
+            {
+                RfidManager.LogToFile("[BG THREAD EX]: " + ex.ToString());
+            }
+        }
+
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
+        private static void ExecuteAction(Action work)
+        {
+            try
+            {
+                work();
+            }
+            catch (Exception ex)
+            {
+                RfidManager.LogToFile("[BG THREAD EX]: " + ex.ToString());
+            }
+        }
     }
 
     public static class Program
@@ -96,6 +141,16 @@ namespace WmsNative
             EnsureNativeLibraries();
             EnsureDesktopShortcut();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) =>
+            {
+                RfidManager.LogToFile("[UI THREAD EX]: " + (e.Exception != null ? e.Exception.ToString() : "unknown"));
+                RfidManager.FlushLogNow();
+            };
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+            {
+                RfidManager.LogToFile("[DOMAIN FATAL]: " + (e.ExceptionObject != null ? e.ExceptionObject.ToString() : "unknown"));
+                RfidManager.FlushLogNow();
+            };
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try
@@ -207,12 +262,22 @@ namespace WmsNative
                 string usbPath = File.Exists(Path.Combine(baseDir, "usb.dll")) ? Path.Combine(baseDir, "usb.dll") : Path.Combine(targetDir, "usb.dll");
                 string uhfPath = File.Exists(Path.Combine(baseDir, "UHFAPI.dll")) ? Path.Combine(baseDir, "UHFAPI.dll") : Path.Combine(targetDir, "UHFAPI.dll");
                 string printCorePath = File.Exists(Path.Combine(baseDir, "print_core.dll")) ? Path.Combine(baseDir, "print_core.dll") : Path.Combine(targetDir, "print_core.dll");
-                LoadLibrary(usbPath);
-                LoadLibrary(uhfPath);
-                LoadLibrary(printCorePath);
+                if (LoadLibrary(usbPath) == IntPtr.Zero)
+                {
+                    RfidManager.LogToFile("[NATIVE DLL ERR]: Không nạp được usb.dll (" + usbPath + "), Win32=" + Marshal.GetLastWin32Error());
+                }
+                if (LoadLibrary(uhfPath) == IntPtr.Zero)
+                {
+                    RfidManager.LogToFile("[NATIVE DLL ERR]: Không nạp được UHFAPI.dll (" + uhfPath + "), Win32=" + Marshal.GetLastWin32Error());
+                }
+                if (LoadLibrary(printCorePath) == IntPtr.Zero)
+                {
+                    RfidManager.LogToFile("[NATIVE DLL ERR]: Không nạp được print_core.dll (" + printCorePath + "), Win32=" + Marshal.GetLastWin32Error());
+                }
             }
-            catch
+            catch (Exception ex)
             {
+                RfidManager.LogToFile("[NATIVE DLL EX]: " + ex.Message);
             }
         }
 

@@ -22,7 +22,7 @@ namespace WmsNative
     {
         private void LoadPosCustomers(string selectCustomerId = null)
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var list = ApiClient.Instance.GetCustomers();
                 SafeInvoke(() =>
@@ -72,13 +72,14 @@ namespace WmsNative
 
         private List<Dictionary<string, object>> BuildPosCartPayload()
         {
-            var itemsList = new List<Dictionary<string, object>>();
+            var itemsList = new List<Dictionary<string, object>>(_posCart.Count);
             for (int i = 0; i < _posCart.Count; i++)
             {
                 var item = _posCart[i];
                 var qty = (int)item["quantity"];
                 var price = (decimal)item["price"];
-                var epcs = item.ContainsKey("epcs") ? (item["epcs"] as List<string>) : new List<string>();
+                var epcs = item.ContainsKey("epcs") ? (item["epcs"] as List<string>) : null;
+                var epcsSnapshot = epcs != null ? new List<string>(epcs) : new List<string>();
                 itemsList.Add(new Dictionary<string, object>
                 {
                     { "item_id", item["id"] },
@@ -86,7 +87,7 @@ namespace WmsNative
                     { "name", item.ContainsKey("name") ? item["name"] : item["sku"] },
                     { "quantity", qty },
                     { "unit_price", price },
-                    { "epcs", epcs ?? new List<string>() }
+                    { "epcs", epcsSnapshot }
                 });
             }
             return itemsList;
@@ -148,7 +149,7 @@ namespace WmsNative
             var payload = BuildPosCartPayload();
             string customerId = (cmbPosCustomer != null && cmbPosCustomer.SelectedItem != null) ? cmbPosCustomer.SelectedItem.Value : "";
             btnPosApplyCoupon.Enabled = false;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 Dictionary<string, object> res;
                 string err;
@@ -206,55 +207,82 @@ namespace WmsNative
             TriggerAutoBestPosCoupon();
         }
 
+        private int _autoCouponInFlight;
+        private volatile bool _autoCouponRerunNeeded;
+
         private void TriggerAutoBestPosCoupon()
         {
-            if (_posCart.Count == 0 || _posCouponManualOverride) return;
+            if (_posCart.Count == 0 || _posCouponManualOverride)
+            {
+                _autoCouponRerunNeeded = false;
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _autoCouponInFlight, 1, 0) != 0)
+            {
+                _autoCouponRerunNeeded = true;
+                return;
+            }
+            _autoCouponRerunNeeded = false;
             int seq = ++_couponValidationSeq;
             var payload = BuildPosCartPayload();
             string customerId = (cmbPosCustomer != null && cmbPosCustomer.SelectedItem != null) ? cmbPosCustomer.SelectedItem.Value : "";
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
-                Dictionary<string, object> res;
-                bool found = ApiClient.Instance.FindBestCoupon(payload, customerId, out res);
-                SafeInvoke(() =>
+                Dictionary<string, object> res = null;
+                bool found = false;
+                try
                 {
-                    if (seq != _couponValidationSeq || _posCouponManualOverride || _posCart.Count == 0) return;
-                    if (found && res != null)
+                    found = ApiClient.Instance.FindBestCoupon(payload, customerId, out res);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _autoCouponInFlight, 0);
+                    SafeInvoke(() =>
                     {
-                        string bestCode = SafeString(res, "code").Trim().ToUpperInvariant();
-                        decimal bestDisc = SafeDecimal(res, "discount_amount");
-                        if (!string.IsNullOrEmpty(bestCode) && bestDisc > 0m)
+                        if (_autoCouponRerunNeeded && !_posCouponManualOverride && _posCart.Count > 0)
                         {
-                            _appliedPosCouponCode = bestCode;
-                            _posCouponAutoApplied = true;
-                            _posDiscount = bestDisc;
-                            if (txtPosCoupon != null) txtPosCoupon.Text = bestCode;
-                            if (btnPosApplyCoupon != null) btnPosApplyCoupon.Text = "Bỏ mã";
-                            if (lblPosCouponInfo != null)
-                            {
-                                lblPosCouponInfo.Text = "Tự động áp dụng " + bestCode + " (-" + Ui.Money(bestDisc) + ")";
-                                lblPosCouponInfo.ForeColor = Theme.Success;
-                                lblPosCouponInfo.Visible = true;
-                            }
-                            UpdatePosSummaryNumbers();
+                            _autoCouponRerunNeeded = false;
+                            TriggerAutoBestPosCoupon();
                             return;
                         }
-                    }
-                    if (_posCouponAutoApplied || !string.IsNullOrEmpty(_appliedPosCouponCode))
-                    {
-                        _appliedPosCouponCode = "";
-                        _posCouponAutoApplied = false;
-                        _posDiscount = 0m;
-                        if (txtPosCoupon != null) txtPosCoupon.Text = "";
-                        if (btnPosApplyCoupon != null) btnPosApplyCoupon.Text = "Áp dụng";
-                        if (lblPosCouponInfo != null)
+                        if (seq != _couponValidationSeq || _posCouponManualOverride || _posCart.Count == 0) return;
+                        if (found && res != null)
                         {
-                            lblPosCouponInfo.Text = "";
-                            lblPosCouponInfo.Visible = false;
+                            string bestCode = SafeString(res, "code").Trim().ToUpperInvariant();
+                            decimal bestDisc = SafeDecimal(res, "discount_amount");
+                            if (!string.IsNullOrEmpty(bestCode) && bestDisc > 0m)
+                            {
+                                _appliedPosCouponCode = bestCode;
+                                _posCouponAutoApplied = true;
+                                _posDiscount = bestDisc;
+                                if (txtPosCoupon != null) txtPosCoupon.Text = bestCode;
+                                if (btnPosApplyCoupon != null) btnPosApplyCoupon.Text = "Bỏ mã";
+                                if (lblPosCouponInfo != null)
+                                {
+                                    lblPosCouponInfo.Text = "Tự động áp dụng " + bestCode + " (-" + Ui.Money(bestDisc) + ")";
+                                    lblPosCouponInfo.ForeColor = Theme.Success;
+                                    lblPosCouponInfo.Visible = true;
+                                }
+                                UpdatePosSummaryNumbers();
+                                return;
+                            }
                         }
-                        UpdatePosSummaryNumbers();
-                    }
-                });
+                        if (_posCouponAutoApplied || !string.IsNullOrEmpty(_appliedPosCouponCode))
+                        {
+                            _appliedPosCouponCode = "";
+                            _posCouponAutoApplied = false;
+                            _posDiscount = 0m;
+                            if (txtPosCoupon != null) txtPosCoupon.Text = "";
+                            if (btnPosApplyCoupon != null) btnPosApplyCoupon.Text = "Áp dụng";
+                            if (lblPosCouponInfo != null)
+                            {
+                                lblPosCouponInfo.Text = "";
+                                lblPosCouponInfo.Visible = false;
+                            }
+                            UpdatePosSummaryNumbers();
+                        }
+                    });
+                }
             });
         }
 
@@ -265,7 +293,7 @@ namespace WmsNative
             int seq = ++_couponValidationSeq;
             var payload = BuildPosCartPayload();
             string customerId = (cmbPosCustomer != null && cmbPosCustomer.SelectedItem != null) ? cmbPosCustomer.SelectedItem.Value : "";
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 Dictionary<string, object> res;
                 string err;
@@ -565,7 +593,7 @@ namespace WmsNative
             if (_posCheckoutBusy) return;
             _posCheckoutBusy = true;
             UseWaitCursor = true;
-            ThreadPool.QueueUserWorkItem((checkoutState) =>
+            SafeThread.Run((checkoutState) =>
             {
                 Dictionary<string, object> checkoutRes = null;
                 string err = "";
@@ -629,7 +657,7 @@ namespace WmsNative
                             var pushItems = new List<Dictionary<string, object>>(itemsList);
                             string channelLabel = activeChannel.DisplayName;
                             string currentSellerName = SafeString(_currentAccount, "full_name", SafeString(_currentAccount, "username"));
-                            ThreadPool.QueueUserWorkItem((pushState) =>
+                            SafeThread.Run((pushState) =>
                             {
                                 string extInvCode;
                                 string pushErr;
@@ -923,7 +951,8 @@ namespace WmsNative
                 var price = (decimal)item["price"];
                 total += (qty * price);
                 totalQty += qty;
-                var epcs = item.ContainsKey("epcs") ? (item["epcs"] as List<string>) : new List<string>();
+                var epcs = item.ContainsKey("epcs") ? (item["epcs"] as List<string>) : null;
+                var epcsSnapshot = epcs != null ? new List<string>(epcs) : new List<string>();
                 itemsList.Add(new Dictionary<string, object>
                 {
                     { "item_id", item["id"] },
@@ -931,7 +960,7 @@ namespace WmsNative
                     { "name", item.ContainsKey("name") ? item["name"] : item["sku"] },
                     { "quantity", qty },
                     { "unit_price", price },
-                    { "epcs", epcs ?? new List<string>() }
+                    { "epcs", epcsSnapshot }
                 });
             }
 
@@ -946,7 +975,7 @@ namespace WmsNative
             if (_posReturnBusy) return;
             _posReturnBusy = true;
             UseWaitCursor = true;
-            ThreadPool.QueueUserWorkItem((returnState) =>
+            SafeThread.Run((returnState) =>
             {
                 Dictionary<string, object> retRes = null;
                 string retErr = "";
@@ -1150,7 +1179,7 @@ namespace WmsNative
 
         private void LoadCatalogData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var items = ApiClient.Instance.GetItems();
                 var assets = ApiClient.Instance.GetAssets();
@@ -1499,7 +1528,7 @@ namespace WmsNative
             }
             if (client == null || targetCombo == null) return;
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 List<ChannelBranchOption> branches;
                 string err;
@@ -1545,7 +1574,7 @@ namespace WmsNative
         {
             if (_cmbCfgReaderPort == null || _cmbCfgScannerPort == null) return;
             int seq = Interlocked.Increment(ref _hardwareScanSeq);
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var vcpSet = new HashSet<string>(RfidManager.GetUsbVirtualComPorts(), StringComparer.OrdinalIgnoreCase);
                 var excludedSet = RfidManager.GetBluetoothAndSystemComPorts();
@@ -1910,7 +1939,7 @@ namespace WmsNative
         private void HandleVerifyAppLicenseOnline()
         {
             if (_btnCfgVerifyLicense != null) _btnCfgVerifyLicense.Enabled = false;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 string msg;
                 bool revoked;
@@ -1939,7 +1968,7 @@ namespace WmsNative
             if (confirm != DialogResult.Yes) return;
 
             if (_btnCfgManageLicense != null) _btnCfgManageLicense.Enabled = false;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 string msg;
                 AppLicenseManager.Instance.DeactivateOnline(out msg);
@@ -1955,7 +1984,7 @@ namespace WmsNative
         private void CheckAppLicensePeriodic()
         {
             if (IsDisposed || !Visible || _licenseDialogOpen) return;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 string msg;
                 bool revoked;
@@ -2061,7 +2090,7 @@ namespace WmsNative
             _lblQrKvStatus.Visible = true;
             SyncConfigPanelLayout();
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 List<Dictionary<string, object>> accounts;
                 string bankErr;
@@ -2257,7 +2286,7 @@ namespace WmsNative
             _lblChannelStatus.Visible = true;
             SyncConfigPanelLayout();
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 List<ChannelBranchOption> branches;
                 string err;
@@ -2397,7 +2426,7 @@ namespace WmsNative
             _lblChannelStatus.Visible = true;
             SyncConfigPanelLayout();
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 ChannelSyncSummary summary;
                 string syncErr;
@@ -2600,7 +2629,7 @@ namespace WmsNative
 
         private void LoadInboundHistoryData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var list = ApiClient.Instance.GetInboundReceipts();
                 SafeInvoke(() =>
@@ -2848,7 +2877,7 @@ namespace WmsNative
 
         private void LoadInboundData(string selectSupplierCode = null, string selectBinCode = null)
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var warehouses = ApiClient.Instance.GetWarehouses();
                 var bins = ApiClient.Instance.GetBins();
@@ -3438,7 +3467,7 @@ namespace WmsNative
 
         private void LoadCustomersData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var list = ApiClient.Instance.GetCustomers();
                 SafeInvoke(() =>
@@ -3563,7 +3592,7 @@ namespace WmsNative
 
         private void LoadCouponsData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var coupons = ApiClient.Instance.GetCoupons();
                 var items = ApiClient.Instance.GetItems();
@@ -3816,7 +3845,7 @@ namespace WmsNative
 
         private void LoadOutboundHistoryData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var gdns = ApiClient.Instance.GetGdns();
                 var items = _catalogItems.Count == 0 ? ApiClient.Instance.GetItems() : null;
@@ -4345,7 +4374,7 @@ namespace WmsNative
 
         private void LoadOutboundData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var gdns = ApiClient.Instance.GetGdns();
                 var assets = ApiClient.Instance.GetAssets();
@@ -5258,7 +5287,7 @@ namespace WmsNative
 
         private void LoadStocktakeData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var list = ApiClient.Instance.GetStocktakes() ?? new List<Dictionary<string, object>>();
                 SafeInvoke(() =>
@@ -5344,7 +5373,7 @@ namespace WmsNative
         {
             _selectedStocktakeId = id;
             if (string.IsNullOrEmpty(id)) return;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var detail = ApiClient.Instance.GetStocktake(id);
                 SafeInvoke(() =>
@@ -5428,7 +5457,7 @@ namespace WmsNative
 
         private void LoadAccountsData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var list = ApiClient.Instance.GetAccounts();
                 SafeInvoke(() =>
@@ -5711,7 +5740,7 @@ namespace WmsNative
 
         private void LoadReportsData()
         {
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var balances = ApiClient.Instance.GetBalances();
                 var items = ApiClient.Instance.GetItems();
@@ -6046,7 +6075,7 @@ namespace WmsNative
             if (activeCh == null || !activeCh.IsConfigured) return;
             if (!force && (DateTime.UtcNow - _lastSalesChannelPullUtc).TotalSeconds < 60) return;
             if (Interlocked.CompareExchange(ref _salesChannelPulling, 1, 0) != 0) return;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 bool pulled = false;
                 try
@@ -6076,7 +6105,7 @@ namespace WmsNative
         private void LoadSalesReportsData(bool forcePull = false)
         {
             PullSalesChannelInBackground(forcePull);
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 var orders = ApiClient.Instance.GetSalesOrders();
                 var returns = ApiClient.Instance.GetSalesReturns();
@@ -7104,7 +7133,7 @@ namespace WmsNative
         private void UpdateTrendChartData()
         {
             if (chartRackDensity == null) return;
-            ThreadPool.QueueUserWorkItem((_) =>
+            SafeThread.Run((_) =>
             {
                 var trendList = ApiClient.Instance.GetInventoryTrend(null, _trendMode);
                 SafeInvoke(() =>
@@ -7218,7 +7247,7 @@ namespace WmsNative
                     string poCodeIn = (txtCode.Text ?? "").Trim().ToUpperInvariant();
                     string supIn = (txtSup.Text ?? "").Trim();
                     string noteIn = "Import PO từ file " + Path.GetFileName(ofd.FileName);
-                    ThreadPool.QueueUserWorkItem((_) =>
+                    SafeThread.Run((_) =>
                     {
                         string createdCode;
                         int createdReq;
@@ -7270,7 +7299,7 @@ namespace WmsNative
             var poList = new List<Dictionary<string, object>>();
             Action loadOrders = () =>
             {
-                ThreadPool.QueueUserWorkItem((_) =>
+                SafeThread.Run((_) =>
                 {
                     var rows = ApiClient.Instance.GetInboundOrders();
                     SafeInvoke(() =>
@@ -7317,7 +7346,7 @@ namespace WmsNative
                 string id = SafeString(poList[rowIdx], "id");
                 string code = SafeString(poList[rowIdx], "code");
                 if (MessageBox.Show(dlg, "Xóa đơn PO " + code + "?", "Xác nhận", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                ThreadPool.QueueUserWorkItem((_) =>
+                SafeThread.Run((_) =>
                 {
                     string err;
                     bool ok = ApiClient.Instance.DeleteInboundOrder(id, out err);

@@ -205,7 +205,7 @@ namespace WmsNative
                 _inFlight.Add(key);
             }
 
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -800,12 +800,16 @@ namespace WmsNative
         {
             if (_pinging) return;
             _pinging = true;
-            ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
                     SalesChannelManager.Instance.PollBackgroundSync(false, ApiClient.Instance.IsLocalEndpoint());
                     ApiClient.Instance.Ping();
+                }
+                catch (Exception ex)
+                {
+                    RfidManager.LogToFile("[POLL SERVER EX]: " + ex.Message);
                 }
                 finally
                 {

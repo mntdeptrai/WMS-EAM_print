@@ -37,7 +37,10 @@ namespace WmsNative
         private bool _localEnabled;
         private string _authBaseUrl = "https://id.kiotviet.vn";
         private string _apiBaseUrl = "https://public.kiotapi.com";
-        private readonly JavaScriptSerializer _serializer = new JavaScriptSerializer { MaxJsonLength = 33554432 };
+        private JavaScriptSerializer _serializer
+        {
+            get { return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }; }
+        }
         private readonly object _tokenLock = new object();
         private string _cachedToken = "";
         private string _cachedCredKey = "";
@@ -162,7 +165,7 @@ namespace WmsNative
             if (!forceImmediate && (DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds < 60) return;
 
             _backgroundSyncing = true;
-            System.Threading.ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -1443,7 +1446,7 @@ namespace WmsNative
             string cleanUnit = string.IsNullOrEmpty((unit ?? "").Trim()) ? "Cái" : unit.Trim();
             string cleanImg = (imageUrl ?? "").Trim();
 
-            System.Threading.ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -1506,7 +1509,7 @@ namespace WmsNative
             string cleanAddress = (address ?? "").Trim();
             string cleanNotes = (notes ?? "").Trim();
 
-            System.Threading.ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 try
                 {
@@ -1692,7 +1695,7 @@ namespace WmsNative
         {
             if (!IsConfigured || lines == null || lines.Count == 0) return;
             var linesCopy = new List<Dictionary<string, object>>(lines);
-            System.Threading.ThreadPool.QueueUserWorkItem((state) =>
+            SafeThread.Run((state) =>
             {
                 string poCode;
                 string err;

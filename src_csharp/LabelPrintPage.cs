@@ -1157,7 +1157,7 @@ namespace WmsNative
                 _dbBar.Height = 34;
             }
 
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            SafeThread.Run(delegate
             {
                 try
                 {
